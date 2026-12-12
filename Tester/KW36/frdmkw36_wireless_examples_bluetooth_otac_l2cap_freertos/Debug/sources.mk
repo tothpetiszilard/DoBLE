@@ -18,7 +18,6 @@ CMSIS \
 bluetooth/host/config \
 bluetooth/profiles/battery \
 bluetooth/profiles/device_info \
-bluetooth/profiles/otap \
 board \
 drivers \
 framework/DCDC/Source/MKW36Z \
@@ -36,7 +35,6 @@ framework/Messaging/Source \
 framework/ModuleInfo \
 framework/NVM/Source \
 framework/OSAbstraction/Source \
-framework/OtaSupport/Source \
 framework/Panic/Source \
 framework/RNG/Source \
 framework/Reset \
@@ -52,7 +50,6 @@ freertos \
 source \
 source/common \
 source/common/gatt_db \
-source/common/otap_client \
 startup \
 utilities \
 

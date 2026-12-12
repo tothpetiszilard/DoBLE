@@ -3,14 +3,11 @@
 ################################################################################
 
 # Add inputs and outputs from these tool invocations to the build variables 
-C_SRCS += \
-../source/common/otap_client/otap_client.c 
+C_SRCS +=
 
-C_DEPS += \
-./source/common/otap_client/otap_client.d 
+C_DEPS +=
 
-OBJS += \
-./source/common/otap_client/otap_client.o 
+OBJS +=
 
 
 # Each subdirectory must supply rules for building sources it contributes

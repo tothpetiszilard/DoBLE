@@ -130,7 +130,6 @@
 									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/framework/Messaging/Interface}&quot;"/>
 									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/framework/LowPower/Interface/MKW36Z}&quot;"/>
 									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/framework/LowPower/Source/MKW36Z}&quot;"/>
-									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/framework/OtaSupport/Interface}&quot;"/>
 									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/framework/Panic/Interface}&quot;"/>
 									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/framework/RNG/Interface}&quot;"/>
 									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/framework/NVM/Interface}&quot;"/>
@@ -151,10 +150,8 @@
 									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/bluetooth/controller/interface}&quot;"/>
 									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/source/common/gatt_db/macros}&quot;"/>
 									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/source/common/gatt_db}&quot;"/>
-									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/source/common/otap_client}&quot;"/>
 									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/bluetooth/profiles/battery}&quot;"/>
 									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/bluetooth/profiles/device_info}&quot;"/>
-									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/bluetooth/profiles/otap}&quot;"/>
 									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/framework/MWSCoexistence/Interface}&quot;"/>
 									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/drivers}&quot;"/>
 									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/framework/DCDC/Interface/MKW36Z}&quot;"/>
@@ -221,7 +218,7 @@
 								<option id="com.crt.advproject.gas.fpu.377137691" name="Floating point" superClass="com.crt.advproject.gas.fpu" value="com.crt.advproject.gas.fpu.none" valueType="enumerated"/>
 								<option id="com.crt.advproject.gas.thumb.1564841842" superClass="com.crt.advproject.gas.thumb" value="true" valueType="boolean"/>
 								<option id="com.crt.advproject.gas.arch.1158107932" superClass="com.crt.advproject.gas.arch" value="com.crt.advproject.gas.target.cm0plus" valueType="enumerated"/>
-								<option id="gnu.both.asm.option.flags.crt.1035206241" superClass="gnu.both.asm.option.flags.crt"/>
+								<option id="gnu.both.asm.option.flags.crt.1035206241" superClass="gnu.both.asm.option.flags.crt" value="-c -x assembler-with-cpp -D__REDLIB__" valueType="string"/>
 								<option IS_BUILTIN_EMPTY="false" IS_VALUE_EMPTY="false" id="gnu.both.asm.option.include.paths.80727503" superClass="gnu.both.asm.option.include.paths" valueType="includePath">
 									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/source}&quot;"/>
 									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/}&quot;"/>
@@ -238,7 +235,6 @@
 									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/framework/Messaging/Interface}&quot;"/>
 									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/framework/LowPower/Interface/MKW36Z}&quot;"/>
 									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/framework/LowPower/Source/MKW36Z}&quot;"/>
-									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/framework/OtaSupport/Interface}&quot;"/>
 									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/framework/Panic/Interface}&quot;"/>
 									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/framework/RNG/Interface}&quot;"/>
 									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/framework/NVM/Interface}&quot;"/>
@@ -259,10 +255,8 @@
 									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/bluetooth/controller/interface}&quot;"/>
 									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/source/common/gatt_db/macros}&quot;"/>
 									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/source/common/gatt_db}&quot;"/>
-									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/source/common/otap_client}&quot;"/>
 									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/bluetooth/profiles/battery}&quot;"/>
 									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/bluetooth/profiles/device_info}&quot;"/>
-									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/bluetooth/profiles/otap}&quot;"/>
 									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/framework/MWSCoexistence/Interface}&quot;"/>
 									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/drivers}&quot;"/>
 									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/framework/DCDC/Interface/MKW36Z}&quot;"/>
@@ -431,8 +425,8 @@
 						</toolChain>
 					</folderInfo>
 					<sourceEntries>
-						<entry flags="LOCAL|VALUE_WORKSPACE_PATH|RESOLVED" kind="sourcePath" name="framework"/>
-						<entry flags="LOCAL|VALUE_WORKSPACE_PATH|RESOLVED" kind="sourcePath" name="bluetooth"/>
+						<entry excluding="OtaSupport/**" flags="LOCAL|VALUE_WORKSPACE_PATH|RESOLVED" kind="sourcePath" name="framework"/>
+						<entry excluding="profiles/otap/**" flags="LOCAL|VALUE_WORKSPACE_PATH|RESOLVED" kind="sourcePath" name="bluetooth"/>
 						<entry flags="LOCAL|VALUE_WORKSPACE_PATH|RESOLVED" kind="sourcePath" name="startup"/>
 						<entry flags="LOCAL|VALUE_WORKSPACE_PATH|RESOLVED" kind="sourcePath" name="CMSIS"/>
 						<entry flags="LOCAL|VALUE_WORKSPACE_PATH|RESOLVED" kind="sourcePath" name="linkscripts"/>
@@ -572,7 +566,6 @@
 									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/framework/Messaging/Interface}&quot;"/>
 									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/framework/LowPower/Interface/MKW36Z}&quot;"/>
 									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/framework/LowPower/Source/MKW36Z}&quot;"/>
-									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/framework/OtaSupport/Interface}&quot;"/>
 									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/framework/Panic/Interface}&quot;"/>
 									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/framework/RNG/Interface}&quot;"/>
 									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/framework/NVM/Interface}&quot;"/>
@@ -593,10 +586,8 @@
 									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/bluetooth/controller/interface}&quot;"/>
 									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/source/common/gatt_db/macros}&quot;"/>
 									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/source/common/gatt_db}&quot;"/>
-									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/source/common/otap_client}&quot;"/>
 									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/bluetooth/profiles/battery}&quot;"/>
 									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/bluetooth/profiles/device_info}&quot;"/>
-									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/bluetooth/profiles/otap}&quot;"/>
 									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/framework/MWSCoexistence/Interface}&quot;"/>
 									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/drivers}&quot;"/>
 									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/framework/DCDC/Interface/MKW36Z}&quot;"/>
@@ -660,7 +651,7 @@
 							<tool id="com.crt.advproject.gas.exe.release.183263790" name="MCU Assembler" superClass="com.crt.advproject.gas.exe.release">
 								<option id="com.crt.advproject.gas.thumb.409134633" superClass="com.crt.advproject.gas.thumb" value="true" valueType="boolean"/>
 								<option id="com.crt.advproject.gas.arch.1926119917" superClass="com.crt.advproject.gas.arch" value="com.crt.advproject.gas.target.cm0plus" valueType="enumerated"/>
-								<option id="gnu.both.asm.option.flags.crt.931016111" superClass="gnu.both.asm.option.flags.crt"/>
+								<option id="gnu.both.asm.option.flags.crt.931016111" superClass="gnu.both.asm.option.flags.crt" value="-c -x assembler-with-cpp -D__REDLIB__" valueType="string"/>
 								<option IS_BUILTIN_EMPTY="false" IS_VALUE_EMPTY="false" id="gnu.both.asm.option.include.paths.317476591" superClass="gnu.both.asm.option.include.paths" valueType="includePath">
 									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/source}&quot;"/>
 									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/}&quot;"/>
@@ -677,7 +668,6 @@
 									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/framework/Messaging/Interface}&quot;"/>
 									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/framework/LowPower/Interface/MKW36Z}&quot;"/>
 									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/framework/LowPower/Source/MKW36Z}&quot;"/>
-									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/framework/OtaSupport/Interface}&quot;"/>
 									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/framework/Panic/Interface}&quot;"/>
 									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/framework/RNG/Interface}&quot;"/>
 									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/framework/NVM/Interface}&quot;"/>
@@ -698,10 +688,8 @@
 									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/bluetooth/controller/interface}&quot;"/>
 									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/source/common/gatt_db/macros}&quot;"/>
 									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/source/common/gatt_db}&quot;"/>
-									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/source/common/otap_client}&quot;"/>
 									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/bluetooth/profiles/battery}&quot;"/>
 									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/bluetooth/profiles/device_info}&quot;"/>
-									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/bluetooth/profiles/otap}&quot;"/>
 									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/framework/MWSCoexistence/Interface}&quot;"/>
 									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/drivers}&quot;"/>
 									<listOptionValue builtIn="false" value="&quot;${workspace_loc:/${ProjName}/framework/DCDC/Interface/MKW36Z}&quot;"/>
@@ -869,8 +857,8 @@
 						</toolChain>
 					</folderInfo>
 					<sourceEntries>
-						<entry flags="LOCAL|VALUE_WORKSPACE_PATH|RESOLVED" kind="sourcePath" name="framework"/>
-						<entry flags="LOCAL|VALUE_WORKSPACE_PATH|RESOLVED" kind="sourcePath" name="bluetooth"/>
+						<entry excluding="OtaSupport/**" flags="LOCAL|VALUE_WORKSPACE_PATH|RESOLVED" kind="sourcePath" name="framework"/>
+						<entry excluding="profiles/otap/**" flags="LOCAL|VALUE_WORKSPACE_PATH|RESOLVED" kind="sourcePath" name="bluetooth"/>
 						<entry flags="LOCAL|VALUE_WORKSPACE_PATH|RESOLVED" kind="sourcePath" name="startup"/>
 						<entry flags="LOCAL|VALUE_WORKSPACE_PATH|RESOLVED" kind="sourcePath" name="CMSIS"/>
 						<entry flags="LOCAL|VALUE_WORKSPACE_PATH|RESOLVED" kind="sourcePath" name="linkscripts"/>
@@ -908,7 +896,7 @@
 		<sdkName>SDK_2.x_FRDM-KW36</sdkName>
 		<sdkExample>frdmkw36_wireless_examples_bluetooth_otac_l2cap_freertos</sdkExample>
 		<sdkVersion>2.2.10</sdkVersion>
-		<sdkComponents>platform.Include_common;middleware.freertos.heap_4.MKW36Z4;middleware.wireless.framework.osa_freertos.MKW36Z4;middleware.freertos.MKW36Z4;middleware.wireless.framework.flash.internal.MKW36Z4;middleware.wireless.framework.flash.external.MKW36Z4;middleware.wireless.framework.gpio_adapter.MKW36Z4;middleware.wireless.framework.keyboard.MKW36Z4;middleware.wireless.framework.led.MKW36Z4;middleware.wireless.framework.reset.MKW36Z4;middleware.wireless.framework.common.MKW36Z4;middleware.wireless.framework.mem_manager.MKW36Z4;middleware.wireless.framework.messaging.MKW36Z4;middleware.wireless.framework.lpm_MKW36Z.MKW36Z4;middleware.wireless.framework.lpm_ble_MKW36Z.MKW36Z4;middleware.wireless.framework.osa.MKW36Z4;middleware.wireless.framework.ota.MKW36Z4;middleware.wireless.framework.panic.MKW36Z4;middleware.wireless.framework.rng.MKW36Z4;middleware.wireless.framework.nvm.MKW36Z4;middleware.wireless.framework.smgr.MKW36Z4;middleware.wireless.framework.smgr.uart_adapter.MKW36Z4;middleware.wireless.framework.smgr.spi_adapter.MKW36Z4;middleware.wireless.framework.smgr.i2c_adapter.MKW36Z4;middleware.wireless.framework.tmr.MKW36Z4;middleware.wireless.framework.module_info.MKW36Z4;middleware.wireless.framework.function_lib.MKW36Z4;middleware.framework.generic_lists.MKW36Z4;middleware.wireless.framework.sec_lib.MKW36Z4;middleware.wireless.ble_host.MKW36Z4;middleware.wireless.ble_controller.MKW36Z4;middleware.wireless.ble_appl_main.MKW36Z4;middleware.wireless.ble_gatt_db.MKW36Z4;middleware.wireless.ble_otap_client.MKW36Z4;middleware.wireless.ble_profiles.battery_service.MKW36Z4;middleware.wireless.ble_profiles.device_info_service.MKW36Z4;middleware.wireless.ble_profiles.otap.MKW36Z4;middleware.wireless.framework.coexistence.MKW36Z4;middleware.wireless.framework.linkscripts_KW36_bootloader.MKW36Z4;platform.drivers.common.MKW36Z4;platform.drivers.trng.MKW36Z4;platform.drivers.flash.MKW36Z4;platform.drivers.lpuart.MKW36Z4;platform.drivers.gpio.MKW36Z4;platform.drivers.port.MKW36Z4;platform.drivers.tpm.MKW36Z4;platform.drivers.dspi.MKW36Z4;platform.drivers.i2c.MKW36Z4;platform.drivers.lptmr.MKW36Z4;platform.drivers.rtc.MKW36Z4;platform.drivers.llwu.MKW36Z4;platform.drivers.ltc.MKW36Z4;platform.drivers.pmc.MKW36Z4;platform.drivers.adc16.MKW36Z4;middleware.wireless.framework.dcdc_MKW36Z.MKW36Z4;middleware.wireless.xcvr_kw36z.MKW36Z4;platform.drivers.smc.MKW36Z4;platform.drivers.clock.MKW36Z4;CMSIS_Include;platform.utilities.debug_console.MKW36Z4;platform.devices.MKW36Z4_startup.MKW36Z4;frdmkw36_wireless_examples_bluetooth_otac_l2cap_freertos;</sdkComponents>
+		<sdkComponents>platform.Include_common;middleware.freertos.heap_4.MKW36Z4;middleware.wireless.framework.osa_freertos.MKW36Z4;middleware.freertos.MKW36Z4;middleware.wireless.framework.flash.internal.MKW36Z4;middleware.wireless.framework.flash.external.MKW36Z4;middleware.wireless.framework.gpio_adapter.MKW36Z4;middleware.wireless.framework.keyboard.MKW36Z4;middleware.wireless.framework.led.MKW36Z4;middleware.wireless.framework.reset.MKW36Z4;middleware.wireless.framework.common.MKW36Z4;middleware.wireless.framework.mem_manager.MKW36Z4;middleware.wireless.framework.messaging.MKW36Z4;middleware.wireless.framework.lpm_MKW36Z.MKW36Z4;middleware.wireless.framework.lpm_ble_MKW36Z.MKW36Z4;middleware.wireless.framework.osa.MKW36Z4;middleware.wireless.framework.panic.MKW36Z4;middleware.wireless.framework.rng.MKW36Z4;middleware.wireless.framework.nvm.MKW36Z4;middleware.wireless.framework.smgr.MKW36Z4;middleware.wireless.framework.smgr.uart_adapter.MKW36Z4;middleware.wireless.framework.smgr.spi_adapter.MKW36Z4;middleware.wireless.framework.smgr.i2c_adapter.MKW36Z4;middleware.wireless.framework.tmr.MKW36Z4;middleware.wireless.framework.module_info.MKW36Z4;middleware.wireless.framework.function_lib.MKW36Z4;middleware.framework.generic_lists.MKW36Z4;middleware.wireless.framework.sec_lib.MKW36Z4;middleware.wireless.ble_host.MKW36Z4;middleware.wireless.ble_controller.MKW36Z4;middleware.wireless.ble_appl_main.MKW36Z4;middleware.wireless.ble_gatt_db.MKW36Z4;middleware.wireless.ble_profiles.battery_service.MKW36Z4;middleware.wireless.ble_profiles.device_info_service.MKW36Z4;middleware.wireless.framework.coexistence.MKW36Z4;middleware.wireless.framework.linkscripts_KW36_bootloader.MKW36Z4;platform.drivers.common.MKW36Z4;platform.drivers.trng.MKW36Z4;platform.drivers.flash.MKW36Z4;platform.drivers.lpuart.MKW36Z4;platform.drivers.gpio.MKW36Z4;platform.drivers.port.MKW36Z4;platform.drivers.tpm.MKW36Z4;platform.drivers.dspi.MKW36Z4;platform.drivers.i2c.MKW36Z4;platform.drivers.lptmr.MKW36Z4;platform.drivers.rtc.MKW36Z4;platform.drivers.llwu.MKW36Z4;platform.drivers.ltc.MKW36Z4;platform.drivers.pmc.MKW36Z4;platform.drivers.adc16.MKW36Z4;middleware.wireless.framework.dcdc_MKW36Z.MKW36Z4;middleware.wireless.xcvr_kw36z.MKW36Z4;platform.drivers.smc.MKW36Z4;platform.drivers.clock.MKW36Z4;CMSIS_Include;platform.utilities.debug_console.MKW36Z4;platform.devices.MKW36Z4_startup.MKW36Z4;frdmkw36_wireless_examples_bluetooth_otac_l2cap_freertos;</sdkComponents>
 		<boardId>frdmkw36</boardId>
 		<package>MKW36Z512VHT4</package>
 		<core>cm0plus</core>

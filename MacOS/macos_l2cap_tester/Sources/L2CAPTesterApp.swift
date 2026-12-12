@@ -2,8 +2,9 @@ import Combine
 import CoreBluetooth
 import SwiftUI
 
-private let otapPsm = CBL2CAPPSM(0x004F)
-private let targetName = "NXP_OTAL"
+private let echoPsm = CBL2CAPPSM(0x004F)
+private let targetName = "KW36_ECHO"
+private let echoProbe = Data((0..<64).map { UInt8(truncatingIfNeeded: $0 * 37) })
 
 @main
 struct L2CAPTesterApp: App {
@@ -28,7 +29,7 @@ private struct ContentView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("KW36 L2CAP Tester")
+            Text("KW36 L2CAP Echo Test")
                 .font(.title2.bold())
 
             Text(bluetooth.status)
@@ -64,7 +65,7 @@ private struct ContentView: View {
                 .disabled(!bluetooth.canConnect || device.name != targetName)
             }
 
-            Text("Select NXP_OTAL to connect and open LE CoC PSM 0x004F. The test sends no data.")
+            Text("Select KW36_ECHO to connect and open LE CoC PSM 0x004F. The app sends a 64-byte binary probe and verifies the returned bytes.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -81,6 +82,10 @@ private final class BluetoothController: NSObject, ObservableObject {
     private var central: CBCentralManager!
     private var activePeripheral: CBPeripheral?
     private var channel: CBL2CAPChannel?
+    private var bytesSent = 0
+    private var receivedEcho = Data()
+    private var echoVerified = false
+    private var echoTimeout: DispatchWorkItem?
 
     var bluetoothReady: Bool {
         central?.state == .poweredOn
@@ -135,19 +140,88 @@ private final class BluetoothController: NSObject, ObservableObject {
     func disconnect() {
         guard let peripheral = activePeripheral else { return }
 
-        channel?.inputStream.close()
-        channel?.outputStream.close()
-        channel = nil
+        closeChannelStreams()
         status = "Disconnecting…"
         central.cancelPeripheralConnection(peripheral)
     }
 
     private func updateConnectionState(_ peripheral: CBPeripheral, message: String) {
         guard peripheral.identifier == activePeripheral?.identifier else { return }
-        channel = nil
+        closeChannelStreams()
         activePeripheral = nil
         hasActiveConnection = false
         status = message
+    }
+
+    private func closeChannelStreams() {
+        echoTimeout?.cancel()
+        echoTimeout = nil
+        guard let channel else { return }
+        channel.inputStream.delegate = nil
+        channel.outputStream.delegate = nil
+        channel.inputStream.remove(from: .main, forMode: .default)
+        channel.outputStream.remove(from: .main, forMode: .default)
+        channel.inputStream.close()
+        channel.outputStream.close()
+        self.channel = nil
+    }
+
+    private func writeProbe(to stream: OutputStream) {
+        while bytesSent < echoProbe.count {
+            let written = echoProbe.withUnsafeBytes { rawBuffer -> Int in
+                guard let baseAddress = rawBuffer.bindMemory(to: UInt8.self).baseAddress else {
+                    return -1
+                }
+                return stream.write(
+                    baseAddress.advanced(by: bytesSent),
+                    maxLength: echoProbe.count - bytesSent
+                )
+            }
+
+            if written < 0 {
+                failEchoTest("Could not send probe: \(stream.streamError?.localizedDescription ?? "stream write failed")")
+                return
+            }
+            if written == 0 {
+                return
+            }
+            bytesSent += written
+        }
+
+        status = "Sent \(echoProbe.count) bytes; waiting for the echo…"
+    }
+
+    private func readEcho(from stream: InputStream) {
+        var buffer = [UInt8](repeating: 0, count: 256)
+        while stream.hasBytesAvailable {
+            let count = stream.read(&buffer, maxLength: buffer.count)
+            if count < 0 {
+                failEchoTest("Could not receive echo: \(stream.streamError?.localizedDescription ?? "stream read failed")")
+                return
+            }
+            if count == 0 {
+                return
+            }
+
+            receivedEcho.append(contentsOf: buffer.prefix(count))
+            if receivedEcho.count > echoProbe.count {
+                failEchoTest("Received more data than the \(echoProbe.count)-byte probe.")
+                return
+            }
+            if receivedEcho.count == echoProbe.count {
+                echoVerified = receivedEcho == echoProbe
+                echoTimeout?.cancel()
+                status = echoVerified
+                    ? "PASS: Mac ↔ KW36 L2CAP echo verified (\(echoProbe.count) bytes)."
+                    : "FAIL: echoed bytes differ from the probe."
+                return
+            }
+        }
+    }
+
+    private func failEchoTest(_ message: String) {
+        echoTimeout?.cancel()
+        status = "FAIL: \(message)"
     }
 }
 
@@ -197,7 +271,7 @@ extension BluetoothController: CBCentralManagerDelegate {
         guard peripheral.identifier == activePeripheral?.identifier else { return }
 
         status = "BLE connected. Opening L2CAP PSM 0x004F…"
-        peripheral.openL2CAPChannel(otapPsm)
+        peripheral.openL2CAPChannel(echoPsm)
     }
 
     func centralManager(
@@ -239,6 +313,39 @@ extension BluetoothController: CBPeripheralDelegate {
         }
 
         self.channel = channel
-        status = "L2CAP channel open on PSM 0x004F. No data was sent."
+        bytesSent = 0
+        receivedEcho.removeAll(keepingCapacity: true)
+        echoVerified = false
+        status = "L2CAP channel open. Sending a \(echoProbe.count)-byte test probe…"
+
+        channel.inputStream.delegate = self
+        channel.outputStream.delegate = self
+        channel.inputStream.schedule(in: .main, forMode: .default)
+        channel.outputStream.schedule(in: .main, forMode: .default)
+        channel.inputStream.open()
+        channel.outputStream.open()
+
+        let timeout = DispatchWorkItem { [weak self] in
+            guard let self, self.channel != nil, !self.echoVerified else { return }
+            self.failEchoTest("Timed out waiting for the complete echo.")
+        }
+        echoTimeout = timeout
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: timeout)
+    }
+}
+
+extension BluetoothController: StreamDelegate {
+    func stream(_ aStream: Stream, handle eventCode: Stream.Event) {
+        guard let channel else { return }
+
+        if aStream === channel.outputStream && eventCode.contains(.hasSpaceAvailable) {
+            writeProbe(to: channel.outputStream)
+        } else if aStream === channel.inputStream && eventCode.contains(.hasBytesAvailable) {
+            readEcho(from: channel.inputStream)
+        } else if eventCode.contains(.errorOccurred) && !echoVerified {
+            failEchoTest(aStream.streamError?.localizedDescription ?? "stream error")
+        } else if eventCode.contains(.endEncountered) && !echoVerified {
+            failEchoTest("stream ended before the complete echo arrived")
+        }
     }
 }

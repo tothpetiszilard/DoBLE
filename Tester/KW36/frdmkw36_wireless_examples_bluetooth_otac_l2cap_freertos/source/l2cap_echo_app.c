@@ -1,5 +1,5 @@
 /*! *********************************************************************************
-* \addtogroup BLE OTAP Client L2CAP CoC
+* \addtogroup BLE L2CAP Echo
 * @{
 ********************************************************************************** */
 /*! *********************************************************************************
@@ -9,7 +9,7 @@
 *
 * \file
 *
-* This file is the source file for the BLE OTAP Client L2CAP CoC application
+* This file is the source file for the BLE L2CAP echo test application
 *
 * SPDX-License-Identifier: BSD-3-Clause
 ********************************************************************************** */
@@ -26,17 +26,14 @@
 #include "Keyboard.h"
 #include "LED.h"
 #include "TimersManager.h"
-#include "FunctionLib.h"
 #include "Panic.h"
 #if (cPWR_UsePowerDownMode)
 #include "PWR_Interface.h"
 #endif
-#include "OtaSupport.h"
 
 /* BLE Host Stack */
 #include "gatt_interface.h"
 #include "gatt_server_interface.h"
-#include "gatt_client_interface.h"
 #include "gatt_database.h"
 #include "gap_interface.h"
 #include "gatt_db_app_interface.h"
@@ -47,15 +44,14 @@
 /* Profile / Services */
 #include "battery_interface.h"
 #include "device_info_interface.h"
-#include "otap_interface.h"
 
 /* Connection Manager */
 #include "ble_conn_manager.h"
 
 #include "board.h"
 #include "ApplMain.h"
-#include "otap_client_l2cap_credit.h"
-#include "otap_client.h"
+#include "l2cap_echo_app.h"
+#include "l2cap_echo.h"
 
 #if defined(MULTICORE_APPLICATION_CORE) && (MULTICORE_APPLICATION_CORE == 1)
 #include "erpc_host.h"
@@ -277,9 +273,8 @@ static void BleApp_Config(void)
     (void)Bas_Start(&basServiceConfig);
     (void)Dis_Start(&disServiceConfig);
 
-    if (OtapClient_Config() == FALSE)
+    if (L2capEcho_Config() != gBleSuccess_c)
     {
-        /* An error occurred in configuring the OTAP Client */
         panic(0,0,0,0);
     }
 
@@ -394,7 +389,6 @@ static void BleApp_ConnectionCallback (deviceId_t peerDeviceId, gapConnectionEve
             /* Subscribe client*/
             mPeerDeviceId = peerDeviceId;
             (void)Bas_Subscribe(&basServiceConfig, peerDeviceId);
-            (void)OtapCS_Subscribe(peerDeviceId);
 
             /* UI */
             LED_StopFlashingAllLeds();
@@ -405,7 +399,6 @@ static void BleApp_ConnectionCallback (deviceId_t peerDeviceId, gapConnectionEve
             PWR_DisallowDeviceToSleep();
 #endif
 
-            OtapClient_HandleConnectionEvent (peerDeviceId);
 
             /* Start battery measurements */
             (void)TMR_StartLowPowerTimer(mBatteryMeasurementTimerId, gTmrLowPowerIntervalMillisTimer_c,
@@ -418,7 +411,6 @@ static void BleApp_ConnectionCallback (deviceId_t peerDeviceId, gapConnectionEve
             /* Unsubscribe client */
             mPeerDeviceId = gInvalidDeviceId_c;
             (void)Bas_Unsubscribe(&basServiceConfig, peerDeviceId);
-            (void)OtapCS_Unsubscribe();
 
             /* UI */
             LED_StopFlashingAllLeds();
@@ -430,19 +422,8 @@ static void BleApp_ConnectionCallback (deviceId_t peerDeviceId, gapConnectionEve
             /* Restart advertising*/
             BleApp_Start();
 
-            OtapClient_HandleDisconnectionEvent (peerDeviceId);
         }
         break;
-
-#if gAppUsePairing_d
-        case gConnEvtEncryptionChanged_c:
-        {
-#if gAppUseBonding_d
-            OtapClient_HandleEncryptionChangedEvent(peerDeviceId);
-#endif
-        }
-        break;
-#endif /* gAppUsePairing_d */
 
     default:
         ; /* For MISRA compliance */
@@ -460,44 +441,6 @@ static void BleApp_GattServerCallback (deviceId_t deviceId, gattServerEvent_t* p
 {
     switch (pServerEvent->eventType)
     {
-        case gEvtMtuChanged_c:
-        {
-            OtapClient_AttMtuChanged (deviceId,
-                                  pServerEvent->eventData.mtuChangedEvent.newMtu);
-        }
-        break;
-        case gEvtCharacteristicCccdWritten_c:
-        {
-            OtapClient_CccdWritten (deviceId,
-                                pServerEvent->eventData.charCccdWrittenEvent.handle,
-                                pServerEvent->eventData.charCccdWrittenEvent.newCccd);
-        }
-        break;
-
-        case gEvtAttributeWritten_c:
-        {
-            OtapClient_AttributeWritten (deviceId,
-                                     pServerEvent->eventData.attributeWrittenEvent.handle,
-                                     pServerEvent->eventData.attributeWrittenEvent.cValueLength,
-                                     pServerEvent->eventData.attributeWrittenEvent.aValue);
-        }
-        break;
-
-        case gEvtAttributeWrittenWithoutResponse_c:
-        {
-            OtapClient_AttributeWrittenWithoutResponse (deviceId,
-                                                    pServerEvent->eventData.attributeWrittenEvent.handle,
-                                                    pServerEvent->eventData.attributeWrittenEvent.cValueLength,
-                                                    pServerEvent->eventData.attributeWrittenEvent.aValue);
-        }
-        break;
-
-        case gEvtHandleValueConfirmation_c:
-        {
-            OtapClient_HandleValueConfirmation (deviceId);
-        }
-        break;
-
         case gEvtError_c:
         {
             attErrorCode_t attError = (attErrorCode_t) (pServerEvent->eventData.procedureError.error & 0xFFU);

@@ -1,8 +1,7 @@
 Overview
 ========
-The application implements a custom GATT based OTAP Service.
-To test the service/profile the Kinetis BLE Toolbox application can be used which is available for both Android and iOS.
-For more information, please consult the "BLE Demo Applications User's Guide".
+The application advertises a BLE peripheral and accepts an LE credit-based
+L2CAP connection for a raw byte-echo test. It does not implement OTA updates.
 
 Toolchain supported
 ===================
@@ -28,12 +27,11 @@ Prepare the Demo
 
 Running the demo
 ================
-Interact with the device using the Kinetis BLE Toolbox or your custom application which supports the implemented BLE profile(s)
+Use the macOS L2CAP echo tester in tools/macos_l2cap_tester.
 
 Connecting to the L2CAP channel from macOS
 ==========================================
-After pressing PB1, connect to the advertising peripheral (NXP_OTAL) with a macOS CoreBluetooth central,
-then open its LE credit-based L2CAP channel using PSM 0x004F (decimal 79). This is
-the OTAP L2CAP PSM defined by the example. The example accepts incoming connections
-on this registered PSM; the channel carries OTAP image data, not arbitrary application
-bytes.
+After pressing PB1, connect to the advertising peripheral (KW36_ECHO) with the
+macOS tester. It opens the LE credit-based L2CAP channel on PSM 0x004F (decimal
+79), sends a 64-byte binary probe, and reports PASS only if the KW36 echoes the
+same bytes back.

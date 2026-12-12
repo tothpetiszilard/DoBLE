@@ -37,8 +37,6 @@
 /*! *********************************************************************************
  * 	App Configuration
  ********************************************************************************** */
-#define gOtapClientL2Cap_d             1
- 
  /*! Maximum number of connections supported for this application */
 #define gAppMaxConnections_c           1
 
@@ -122,9 +120,6 @@
 /* Default Deep Sleep Mode*/
 #define cPWR_DeepSleepMode              3
              
-/* Eeprom Write alignment for Bootloader flags. */
-#define gEepromParams_WriteAlignment_c  8
-
 /*! *********************************************************************************
  * 	RTOS Configuration
  ********************************************************************************** */

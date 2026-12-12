@@ -10,7 +10,6 @@ RM := rm -rf
 -include sources.mk
 -include utilities/subdir.mk
 -include startup/subdir.mk
--include source/common/otap_client/subdir.mk
 -include source/common/gatt_db/subdir.mk
 -include source/common/subdir.mk
 -include source/subdir.mk
@@ -26,7 +25,6 @@ RM := rm -rf
 -include framework/Reset/subdir.mk
 -include framework/RNG/Source/subdir.mk
 -include framework/Panic/Source/subdir.mk
--include framework/OtaSupport/Source/subdir.mk
 -include framework/OSAbstraction/Source/subdir.mk
 -include framework/NVM/Source/subdir.mk
 -include framework/ModuleInfo/subdir.mk
@@ -44,7 +42,6 @@ RM := rm -rf
 -include framework/DCDC/Source/MKW36Z/subdir.mk
 -include drivers/subdir.mk
 -include board/subdir.mk
--include bluetooth/profiles/otap/subdir.mk
 -include bluetooth/profiles/device_info/subdir.mk
 -include bluetooth/profiles/battery/subdir.mk
 -include bluetooth/host/config/subdir.mk

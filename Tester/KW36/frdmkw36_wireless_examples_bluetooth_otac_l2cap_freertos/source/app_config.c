@@ -68,22 +68,16 @@ gapAdvertisingParameters_t gAdvParams =
 
 /* Scanning and Advertising Data */
 static uint8_t adData0[1] =  { (gapAdTypeFlags_t)(gLeGeneralDiscoverableMode_c | gBrEdrNotSupported_c) };
-static uint8_t adData1[] = { 0xE0, 0x1C, 0x4B, 0x5E, 0x1E, 0xEB, 0xA1, 0x5C, 0xEE, 0xF4, 0x5E, 0xBA, 0x50, 0x55, 0xFF, 0x01};
-static gapAdStructure_t advScanStruct[3] = {
+static gapAdStructure_t advScanStruct[2] = {
   {
     .length = NumberOfElements(adData0) + 1,
     .adType = gAdFlags_c,
     .aData = (uint8_t *)adData0
   },
   {
-    .length = NumberOfElements(adData1) + 1,
-    .adType = gAdComplete128bitServiceList_c,
-    .aData = (uint8_t *)adData1
-  },
-  {
-    .length = 8 + 1,
+    .length = 9 + 1,
     .adType = gAdShortenedLocalName_c,
-    .aData = (uint8_t*)"NXP_OTAL"
+    .aData = (uint8_t*)"KW36_ECHO"
   }
 };
 
@@ -145,15 +139,7 @@ gapSmpKeys_t gSmpKeys = {
 
 /* Device Security Requirements */
 static gapSecurityRequirements_t        masterSecurity = gGapDefaultSecurityRequirements_d;
-static gapServiceSecurityRequirements_t serviceSecurity[3] = {
-  {
-    .requirements = {
-        .securityModeLevel = gSecurityMode_1_Level_3_c,
-        .authorization = FALSE,
-        .minimumEncryptionKeySize = gDefaultEncryptionKeySize_d
-    },
-    .serviceHandle = (uint16_t)service_otap
-  },
+static gapServiceSecurityRequirements_t serviceSecurity[2] = {
   {
     .requirements = {
         .securityModeLevel = gSecurityMode_1_Level_3_c,
@@ -174,6 +160,6 @@ static gapServiceSecurityRequirements_t serviceSecurity[3] = {
 
 gapDeviceSecurityRequirements_t deviceSecurityRequirements = {
     .pMasterSecurityRequirements    = (void*)&masterSecurity,
-    .cNumServices                   = 3,
+    .cNumServices                   = 2,
     .aServiceSecurityRequirements   = (void*)serviceSecurity
 };

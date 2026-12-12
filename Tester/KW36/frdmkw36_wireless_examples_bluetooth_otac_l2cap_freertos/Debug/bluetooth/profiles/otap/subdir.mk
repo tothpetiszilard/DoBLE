@@ -3,14 +3,11 @@
 ################################################################################
 
 # Add inputs and outputs from these tool invocations to the build variables 
-C_SRCS += \
-../bluetooth/profiles/otap/otap_service.c 
+C_SRCS +=
 
-C_DEPS += \
-./bluetooth/profiles/otap/otap_service.d 
+C_DEPS +=
 
-OBJS += \
-./bluetooth/profiles/otap/otap_service.o 
+OBJS +=
 
 
 # Each subdirectory must supply rules for building sources it contributes

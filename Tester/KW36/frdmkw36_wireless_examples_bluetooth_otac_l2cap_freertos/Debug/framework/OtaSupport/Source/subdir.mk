@@ -3,14 +3,11 @@
 ################################################################################
 
 # Add inputs and outputs from these tool invocations to the build variables 
-C_SRCS += \
-../framework/OtaSupport/Source/OtaSupport.c 
+C_SRCS +=
 
-C_DEPS += \
-./framework/OtaSupport/Source/OtaSupport.d 
+C_DEPS +=
 
-OBJS += \
-./framework/OtaSupport/Source/OtaSupport.o 
+OBJS +=
 
 
 # Each subdirectory must supply rules for building sources it contributes

@@ -1,5 +1,5 @@
 /*! *********************************************************************************
- * \defgroup BLE OTAP Client L2CAP CoC
+ * \defgroup BLE L2CAP Echo
  * @{
  ********************************************************************************** */
 /*! *********************************************************************************
@@ -9,13 +9,13 @@
 *
 * \file
 *
-* This file is the interface file for the BLE OTAP L2CAP Coc Client application
+* This file is the interface file for the BLE L2CAP echo test application
 *
 * SPDX-License-Identifier: BSD-3-Clause
 ********************************************************************************** */
 
-#ifndef OTAP_CLIENT_L2CAP_CREDIT_H
-#define OTAP_CLIENT_L2CAP_CREDIT_H
+#ifndef L2CAP_ECHO_APP_H
+#define L2CAP_ECHO_APP_H
 
 /*************************************************************************************
 **************************************************************************************
@@ -84,7 +84,7 @@ void BleApp_GenericCallback (gapGenericEvent_t* pGenericEvent);
 #endif
 
 
-#endif /* OTAP_CLIENT_L2CAP_CREDIT_H */
+#endif /* L2CAP_ECHO_APP_H */
 
 /*! *********************************************************************************
  * @}
