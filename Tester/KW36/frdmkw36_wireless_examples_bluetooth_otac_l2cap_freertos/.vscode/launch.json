@@ -1,0 +1,29 @@
+{
+    "configurations": [
+    {
+        "cwd": "${workspaceFolder}",
+        "executable": "./Debug/frdmkw36_wireless_examples_bluetooth_otac_l2cap_freertos.axf",
+        "name": "pyOCD Cortex Debug",
+        "armToolchainPath": "/Applications/MCUXpressoIDE_25.6.136/ide/plugins/com.nxp.mcuxpresso.tools.macosx_25.6.0.202501151204/tools/bin",
+        "device": "kw36z4",
+        "serverArgs": ["-t", "kw36z4"],
+        "interface": "swd",
+        "request": "launch",
+        "liveWatch": {
+            "enabled": true,
+            "samplesPerSecond": 4
+        },
+        "type": "cortex-debug",
+        "runToEntryPoint": "main",
+        "showDevDebugOutput": "none",
+        "servertype": "pyocd",
+        "overrideGDBServerStartedRegex": "Server 0: (listening|started) (at|on) port",
+        "overrideLaunchCommands": [
+                "interpreter-exec console \"monitor reset halt\"",
+                //'target-download',
+                //'interpreter-exec console \"monitor reset halt\"',
+                "-enable-pretty-printing"
+            ],
+    }
+    ]
+}
