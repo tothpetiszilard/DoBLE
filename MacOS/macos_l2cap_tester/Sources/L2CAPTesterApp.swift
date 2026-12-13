@@ -5,6 +5,21 @@ import SwiftUI
 private let echoPsm = CBL2CAPPSM(0x004F)
 private let targetName = "KW36_ECHO"
 private let echoProbe = Data((0..<64).map { UInt8(truncatingIfNeeded: $0 * 37) })
+private let canModeCommandHeader = Data([0x43, 0x41, 0x4E, 0x01])
+
+private enum CANMode: UInt8 {
+    case classic = 0
+    case fd = 1
+
+    var title: String {
+        switch self {
+        case .classic:
+            return "CAN 2.0 · 500 kbps"
+        case .fd:
+            return "CAN FD · 500/2000 kbps"
+        }
+    }
+}
 
 @main
 struct L2CAPTesterApp: App {
@@ -29,7 +44,7 @@ private struct ContentView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("KW36 L2CAP Echo Test")
+            Text("KW36 L2CAP Echo + CAN Mode")
                 .font(.title2.bold())
 
             Text(bluetooth.status)
@@ -46,6 +61,18 @@ private struct ContentView: View {
                     bluetooth.disconnect()
                 }
                 .disabled(!bluetooth.hasActiveConnection)
+            }
+
+            HStack {
+                Button(CANMode.classic.title) {
+                    bluetooth.setCANMode(.classic)
+                }
+                .disabled(!bluetooth.canSendCANModeCommand)
+
+                Button(CANMode.fd.title) {
+                    bluetooth.setCANMode(.fd)
+                }
+                .disabled(!bluetooth.canSendCANModeCommand)
             }
 
             List(bluetooth.devices) { device in
@@ -65,7 +92,7 @@ private struct ContentView: View {
                 .disabled(!bluetooth.canConnect || device.name != targetName)
             }
 
-            Text("Select KW36_ECHO to connect and open LE CoC PSM 0x004F. The app sends a 64-byte binary probe and verifies the returned bytes.")
+            Text("Connect to KW36_ECHO on PSM 0x004F. The app verifies the 64-byte echo, then the buttons select CAN 2.0 or CAN FD and request one CAN frame.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -82,10 +109,13 @@ private final class BluetoothController: NSObject, ObservableObject {
     private var central: CBCentralManager!
     private var activePeripheral: CBPeripheral?
     private var channel: CBL2CAPChannel?
-    private var bytesSent = 0
-    private var receivedEcho = Data()
+    private var inputBuffer = Data()
+    private var pendingOutput = Data()
+    private var outputOffset = 0
+    private var pendingCANMode: CANMode?
     private var echoVerified = false
     private var echoTimeout: DispatchWorkItem?
+    private var canModeTimeout: DispatchWorkItem?
 
     var bluetoothReady: Bool {
         central?.state == .poweredOn
@@ -93,6 +123,10 @@ private final class BluetoothController: NSObject, ObservableObject {
 
     var canConnect: Bool {
         bluetoothReady && !hasActiveConnection
+    }
+
+    var canSendCANModeCommand: Bool {
+        channel != nil && echoVerified && pendingCANMode == nil && pendingOutput.isEmpty
     }
 
     override init() {
@@ -156,6 +190,12 @@ private final class BluetoothController: NSObject, ObservableObject {
     private func closeChannelStreams() {
         echoTimeout?.cancel()
         echoTimeout = nil
+        canModeTimeout?.cancel()
+        canModeTimeout = nil
+        pendingCANMode = nil
+        inputBuffer.removeAll()
+        pendingOutput.removeAll()
+        outputOffset = 0
         guard let channel else { return }
         channel.inputStream.delegate = nil
         channel.outputStream.delegate = nil
@@ -166,61 +206,129 @@ private final class BluetoothController: NSObject, ObservableObject {
         self.channel = nil
     }
 
-    private func writeProbe(to stream: OutputStream) {
-        while bytesSent < echoProbe.count {
-            let written = echoProbe.withUnsafeBytes { rawBuffer -> Int in
+    func setCANMode(_ mode: CANMode) {
+        guard canSendCANModeCommand else { return }
+
+        pendingCANMode = mode
+        var command = canModeCommandHeader
+        command.append(mode.rawValue)
+        status = "Requesting \(mode.title)…"
+
+        let timeout = DispatchWorkItem { [weak self] in
+            guard let self, self.pendingCANMode == mode else { return }
+            self.failTransfer("timed out waiting for the CAN mode response.")
+        }
+        canModeTimeout = timeout
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: timeout)
+        queueOutput(command)
+    }
+
+    private func queueOutput(_ data: Data) {
+        guard let channel else { return }
+        pendingOutput = data
+        outputOffset = 0
+        writePendingData(to: channel.outputStream)
+    }
+
+    private func writePendingData(to stream: OutputStream) {
+        while outputOffset < pendingOutput.count {
+            let written = pendingOutput.withUnsafeBytes { rawBuffer -> Int in
                 guard let baseAddress = rawBuffer.bindMemory(to: UInt8.self).baseAddress else {
                     return -1
                 }
                 return stream.write(
-                    baseAddress.advanced(by: bytesSent),
-                    maxLength: echoProbe.count - bytesSent
+                    baseAddress.advanced(by: outputOffset),
+                    maxLength: pendingOutput.count - outputOffset
                 )
             }
 
             if written < 0 {
-                failEchoTest("Could not send probe: \(stream.streamError?.localizedDescription ?? "stream write failed")")
+                failTransfer("Could not send data: \(stream.streamError?.localizedDescription ?? "stream write failed")")
                 return
             }
             if written == 0 {
                 return
             }
-            bytesSent += written
+            outputOffset += written
         }
 
-        status = "Sent \(echoProbe.count) bytes; waiting for the echo…"
+        pendingOutput.removeAll()
+        outputOffset = 0
+        if let pendingCANMode {
+            status = "Sent \(pendingCANMode.title) command; waiting for KW36…"
+        } else if !echoVerified {
+            status = "Sent \(echoProbe.count) bytes; waiting for the echo…"
+        }
     }
 
-    private func readEcho(from stream: InputStream) {
+    private func readIncoming(from stream: InputStream) {
         var buffer = [UInt8](repeating: 0, count: 256)
         while stream.hasBytesAvailable {
             let count = stream.read(&buffer, maxLength: buffer.count)
             if count < 0 {
-                failEchoTest("Could not receive echo: \(stream.streamError?.localizedDescription ?? "stream read failed")")
+                failTransfer("Could not receive data: \(stream.streamError?.localizedDescription ?? "stream read failed")")
                 return
             }
             if count == 0 {
                 return
             }
 
-            receivedEcho.append(contentsOf: buffer.prefix(count))
-            if receivedEcho.count > echoProbe.count {
-                failEchoTest("Received more data than the \(echoProbe.count)-byte probe.")
-                return
-            }
-            if receivedEcho.count == echoProbe.count {
-                echoVerified = receivedEcho == echoProbe
-                echoTimeout?.cancel()
-                status = echoVerified
-                    ? "PASS: Mac ↔ KW36 L2CAP echo verified (\(echoProbe.count) bytes)."
-                    : "FAIL: echoed bytes differ from the probe."
-                return
-            }
+            inputBuffer.append(contentsOf: buffer.prefix(count))
+            processIncomingData()
         }
     }
 
-    private func failEchoTest(_ message: String) {
+    private func processIncomingData() {
+        if !echoVerified {
+            guard inputBuffer.count >= echoProbe.count else { return }
+
+            let receivedEcho = Data(inputBuffer.prefix(echoProbe.count))
+            inputBuffer.removeFirst(echoProbe.count)
+            echoVerified = receivedEcho == echoProbe
+            echoTimeout?.cancel()
+            if !echoVerified {
+                failTransfer("echoed bytes differ from the probe.")
+                return
+            }
+            status = "PASS: Mac ↔ KW36 L2CAP echo verified (\(echoProbe.count) bytes)."
+        }
+
+        guard let pendingCANMode else {
+            inputBuffer.removeAll()
+            return
+        }
+        guard inputBuffer.count >= 6 else { return }
+
+        let response = [UInt8](inputBuffer.prefix(6))
+        inputBuffer.removeAll()
+        canModeTimeout?.cancel()
+        canModeTimeout = nil
+        self.pendingCANMode = nil
+
+        guard Data(response.prefix(4)) == canModeCommandHeader,
+              response[4] == pendingCANMode.rawValue else {
+            status = "FAIL: invalid CAN mode response."
+            return
+        }
+
+        switch response[5] {
+        case 0:
+            status = "PASS: \(pendingCANMode.title) selected; CAN frame 0x321 queued."
+        case 1:
+            status = "FAIL: KW36 rejected the CAN mode command."
+        default:
+            status = "FAIL: KW36 could not configure or queue the CAN frame."
+        }
+    }
+
+    private func failTransfer(_ message: String) {
         echoTimeout?.cancel()
+        canModeTimeout?.cancel()
+        canModeTimeout = nil
+        pendingCANMode = nil
+        inputBuffer.removeAll()
+        pendingOutput.removeAll()
+        outputOffset = 0
         status = "FAIL: \(message)"
     }
 }
@@ -313,8 +421,10 @@ extension BluetoothController: CBPeripheralDelegate {
         }
 
         self.channel = channel
-        bytesSent = 0
-        receivedEcho.removeAll(keepingCapacity: true)
+        inputBuffer.removeAll(keepingCapacity: true)
+        pendingOutput = echoProbe
+        outputOffset = 0
+        pendingCANMode = nil
         echoVerified = false
         status = "L2CAP channel open. Sending a \(echoProbe.count)-byte test probe…"
 
@@ -327,7 +437,7 @@ extension BluetoothController: CBPeripheralDelegate {
 
         let timeout = DispatchWorkItem { [weak self] in
             guard let self, self.channel != nil, !self.echoVerified else { return }
-            self.failEchoTest("Timed out waiting for the complete echo.")
+            self.failTransfer("timed out waiting for the complete echo.")
         }
         echoTimeout = timeout
         DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: timeout)
@@ -339,13 +449,13 @@ extension BluetoothController: StreamDelegate {
         guard let channel else { return }
 
         if aStream === channel.outputStream && eventCode.contains(.hasSpaceAvailable) {
-            writeProbe(to: channel.outputStream)
+            writePendingData(to: channel.outputStream)
         } else if aStream === channel.inputStream && eventCode.contains(.hasBytesAvailable) {
-            readEcho(from: channel.inputStream)
-        } else if eventCode.contains(.errorOccurred) && !echoVerified {
-            failEchoTest(aStream.streamError?.localizedDescription ?? "stream error")
-        } else if eventCode.contains(.endEncountered) && !echoVerified {
-            failEchoTest("stream ended before the complete echo arrived")
+            readIncoming(from: channel.inputStream)
+        } else if eventCode.contains(.errorOccurred) && (!echoVerified || pendingCANMode != nil) {
+            failTransfer(aStream.streamError?.localizedDescription ?? "stream error")
+        } else if eventCode.contains(.endEncountered) && (!echoVerified || pendingCANMode != nil) {
+            failTransfer("stream ended before the expected response arrived")
         }
     }
 }

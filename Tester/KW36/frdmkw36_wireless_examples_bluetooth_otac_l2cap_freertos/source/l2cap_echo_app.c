@@ -50,6 +50,7 @@
 
 #include "board.h"
 #include "ApplMain.h"
+#include "can_boot_frame.h"
 #include "l2cap_echo_app.h"
 #include "l2cap_echo.h"
 
@@ -142,6 +143,11 @@ void BleApp_Init(void)
 {
     /* Initialize application support for drivers */
     BOARD_InitAdc();
+
+    if (CAN_SetModeAndTransmit(kCanModeClassic_c) != kStatus_Success)
+    {
+        panic(0, 0, 0, 0);
+    }
 
 #if defined(MULTICORE_APPLICATION_CORE) && (MULTICORE_APPLICATION_CORE == 1)
     /* Init eRPC host */

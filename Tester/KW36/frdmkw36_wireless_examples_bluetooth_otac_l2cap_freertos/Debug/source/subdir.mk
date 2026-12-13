@@ -5,6 +5,7 @@
 # Add inputs and outputs from these tool invocations to the build variables 
 C_SRCS += \
 ../source/app_config.c \
+../source/can_boot_frame.c \
 ../source/l2cap_echo.c \
 ../source/l2cap_echo_app.c \
 ../source/mtb.c \
@@ -12,6 +13,7 @@ C_SRCS += \
 
 C_DEPS += \
 ./source/app_config.d \
+./source/can_boot_frame.d \
 ./source/l2cap_echo.d \
 ./source/l2cap_echo_app.d \
 ./source/mtb.d \
@@ -19,6 +21,7 @@ C_DEPS += \
 
 OBJS += \
 ./source/app_config.o \
+./source/can_boot_frame.o \
 ./source/l2cap_echo.o \
 ./source/l2cap_echo_app.o \
 ./source/mtb.o \
@@ -37,7 +40,7 @@ source/%.o: ../source/%.c source/subdir.mk
 clean: clean-source
 
 clean-source:
-	-$(RM) ./source/app_config.d ./source/app_config.o ./source/l2cap_echo.d ./source/l2cap_echo.o ./source/l2cap_echo_app.d ./source/l2cap_echo_app.o ./source/mtb.d ./source/mtb.o ./source/semihost_hardfault.d ./source/semihost_hardfault.o
+	-$(RM) ./source/app_config.d ./source/app_config.o ./source/can_boot_frame.d ./source/can_boot_frame.o ./source/l2cap_echo.d ./source/l2cap_echo.o ./source/l2cap_echo_app.d ./source/l2cap_echo_app.o ./source/mtb.d ./source/mtb.o ./source/semihost_hardfault.d ./source/semihost_hardfault.o
 
 .PHONY: clean-source
 

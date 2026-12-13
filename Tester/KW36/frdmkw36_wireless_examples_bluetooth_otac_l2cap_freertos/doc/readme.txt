@@ -35,3 +35,31 @@ After pressing PB1, connect to the advertising peripheral (KW36_ECHO) with the
 macOS tester. It opens the LE credit-based L2CAP channel on PSM 0x004F (decimal
 79), sends a 64-byte binary probe, and reports PASS only if the KW36 echoes the
 same bytes back.
+
+CAN startup and runtime mode selection
+======================================
+At startup the application configures classic CAN 2.0 at 500 kbps and queues
+one standard frame: ID 0x321, DLC 8, payload A0 A1 A2 A3 A4 A5 A6 A7.
+Classic mode uses an explicit 16-time-quantum timing configuration (87.5%
+sample point); the SDK's classic timing calculator does not find a valid
+prescaler for this bitrate and source clock.
+
+The board routes CAN0 TX/RX to PTC3/PTC4, exposed through the FRDM-KW36 CAN
+connector. The FlexCAN example's hardware instructions require a 12 V supply
+at J32 on each FRDM-KW36 board; USB power alone may not power the CAN
+transceiver. Follow the board's specified J32 voltage and polarity, and keep
+the CAN bus properly terminated.
+
+After connecting with the macOS tester and passing the L2CAP echo check, use
+the CAN 2.0 or CAN FD button to switch the board at runtime. The FD setting is
+500 kbps nominal and 2 Mbps data rate with bit-rate switching enabled. The FD
+data phase uses 8 time quanta and a 75% sample point. The FD frame uses BRS and
+carries 64 bytes (A0 through DF, DLC 15); the classic frame remains 8 bytes.
+Each command reconfigures CAN0 and queues one frame with ID 0x321. Set CANoe to
+the selected bus mode before expecting an ACK or a decoded frame.
+
+The command is a five-byte L2CAP SDU: `43 41 4E 01 00` for classic CAN or
+`43 41 4E 01 01` for CAN FD. The six-byte response starts with `43 41 4E 01`,
+then echoes the mode and provides a status byte (0 success, 1 invalid command,
+2 configuration/transmit-mailbox failure). Non-command L2CAP data continues to
+be echoed unchanged.

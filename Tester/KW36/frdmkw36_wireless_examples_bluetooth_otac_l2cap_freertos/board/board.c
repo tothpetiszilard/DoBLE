@@ -88,6 +88,8 @@ uint8_t      gpioPin;
 #define M                             (1620U)     /* Typical slope:uV/oC */
 #define STANDARD_TEMP                 (25)
 #define mNoOfPinsDisabledInLowPower_c (16)
+#define CAN0_TX_PIN_IDX               (3U)
+#define CAN0_RX_PIN_IDX               (4U)
 
 /************************************************************************************
 *************************************************************************************
@@ -231,6 +233,9 @@ void hardware_init(void)
         {
             gHardwareParameters.xtalTrim = mXtalTrimDefault;
         }
+
+        PORT_SetPinMux(PORTC, CAN0_TX_PIN_IDX, kPORT_MuxAlt9);     /* PORTC3 (pin 39) is configured as CAN0_TX */
+        PORT_SetPinMux(PORTC, CAN0_RX_PIN_IDX, kPORT_MuxAlt9);     /* PORTC4 (pin 40) is configured as CAN0_RX */
         initialized = 1;
     }
 }
