@@ -22,8 +22,11 @@ and channel open until you click **Disconnect**.
 
 After the 64-byte echo test passes, use **CAN 2.0 · 500 kbps** or
 **CAN FD · 500/2000 kbps** to switch CAN0. Each command queues one standard
-frame with ID `0x321` and payload `A0 A1 A2 A3 A4 A5 A6 A7`. Configure CANoe
-for the selected mode before sending the command so the frame can be ACKed.
+frame with ID `0x321`. Classic mode sends 8 bytes (`A0`–`A7`); FD mode sends
+64 bytes (`A0`–`DF`) with BRS. Configure CANoe for the selected mode before
+sending the command so the frame can be ACKed.
+After selecting a mode, the tester polls for a standard data response on CAN ID
+`0x432` and displays the latest frame's format, flags, and payload bytes.
 
 Finding the peripheral confirms BLE advertising; **L2CAP channel open** confirms
 the CoC connection; a **PASS** confirms bidirectional application data transfer.

@@ -9,6 +9,20 @@ typedef enum _can_mode
     kCanModeFd_c = 1U
 } canMode_t;
 
+#define CAN_RX_FLAG_FD       (0x01U)
+#define CAN_RX_FLAG_BRS      (0x02U)
+#define CAN_RX_FLAG_OVERRUN  (0x04U)
+#define CAN_RX_DATA_MAX      (64U)
+
+typedef struct _can_rx_frame
+{
+    uint32_t identifier;
+    uint8_t length;
+    uint8_t flags;
+    uint8_t data[CAN_RX_DATA_MAX];
+} canRxFrame_t;
+
 status_t CAN_SetModeAndTransmit(canMode_t mode);
+status_t CAN_TryReadResponse(canRxFrame_t *frame, bool *hasFrame);
 
 #endif

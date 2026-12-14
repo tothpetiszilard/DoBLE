@@ -1,5 +1,6 @@
 import Combine
 import CoreBluetooth
+import Foundation
 import SwiftUI
 
 private let echoPsm = CBL2CAPPSM(0x004F)
@@ -75,6 +76,18 @@ private struct ContentView: View {
                 .disabled(!bluetooth.canSendCANModeCommand)
             }
 
+            GroupBox("Latest CAN response (ID 0x432)") {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(bluetooth.canResponseSummary)
+                        .font(.caption)
+                    Text(bluetooth.canResponseData.isEmpty ? "No response data yet." : bluetooth.canResponseData)
+                        .font(.system(.caption, design: .monospaced))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
             List(bluetooth.devices) { device in
                 Button {
                     bluetooth.connect(to: device)
@@ -92,11 +105,12 @@ private struct ContentView: View {
                 .disabled(!bluetooth.canConnect || device.name != targetName)
             }
 
-            Text("Connect to KW36_ECHO on PSM 0x004F. The app verifies the 64-byte echo, then the buttons select CAN 2.0 or CAN FD and request one CAN frame.")
+            Text("Connect to KW36_ECHO on PSM 0x004F. After the 64-byte echo passes, select a CAN mode. The app displays received CAN data from ID 0x432.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
         .padding()
+        .frame(minWidth: 520, minHeight: 470)
     }
 }
 
@@ -105,6 +119,8 @@ private final class BluetoothController: NSObject, ObservableObject {
     @Published private(set) var devices: [DiscoveredPeripheral] = []
     @Published private(set) var isScanning = false
     @Published private(set) var hasActiveConnection = false
+    @Published private(set) var canResponseSummary = "No response received yet."
+    @Published private(set) var canResponseData = ""
 
     private var central: CBCentralManager!
     private var activePeripheral: CBPeripheral?
@@ -116,6 +132,9 @@ private final class BluetoothController: NSObject, ObservableObject {
     private var echoVerified = false
     private var echoTimeout: DispatchWorkItem?
     private var canModeTimeout: DispatchWorkItem?
+    private var canPollTimer: DispatchWorkItem?
+    private var canPollingEnabled = false
+    private var pendingCANPoll = false
 
     var bluetoothReady: Bool {
         central?.state == .poweredOn
@@ -126,7 +145,7 @@ private final class BluetoothController: NSObject, ObservableObject {
     }
 
     var canSendCANModeCommand: Bool {
-        channel != nil && echoVerified && pendingCANMode == nil && pendingOutput.isEmpty
+        channel != nil && echoVerified && pendingCANMode == nil && !pendingCANPoll && pendingOutput.isEmpty
     }
 
     override init() {
@@ -192,10 +211,16 @@ private final class BluetoothController: NSObject, ObservableObject {
         echoTimeout = nil
         canModeTimeout?.cancel()
         canModeTimeout = nil
+        canPollTimer?.cancel()
+        canPollTimer = nil
+        canPollingEnabled = false
+        pendingCANPoll = false
         pendingCANMode = nil
         inputBuffer.removeAll()
         pendingOutput.removeAll()
         outputOffset = 0
+        canResponseSummary = "No response received yet."
+        canResponseData = ""
         guard let channel else { return }
         channel.inputStream.delegate = nil
         channel.outputStream.delegate = nil
@@ -209,6 +234,9 @@ private final class BluetoothController: NSObject, ObservableObject {
     func setCANMode(_ mode: CANMode) {
         guard canSendCANModeCommand else { return }
 
+        canPollTimer?.cancel()
+        canPollTimer = nil
+        canPollingEnabled = false
         pendingCANMode = mode
         var command = canModeCommandHeader
         command.append(mode.rawValue)
@@ -293,38 +321,146 @@ private final class BluetoothController: NSObject, ObservableObject {
             status = "PASS: Mac ↔ KW36 L2CAP echo verified (\(echoProbe.count) bytes)."
         }
 
-        guard let pendingCANMode else {
+        if let pendingCANMode {
+            guard inputBuffer.count >= 6 else { return }
+
+            let response = [UInt8](inputBuffer.prefix(6))
+            inputBuffer.removeFirst(6)
+            canModeTimeout?.cancel()
+            canModeTimeout = nil
+            self.pendingCANMode = nil
+
+            guard Data(response.prefix(4)) == canModeCommandHeader,
+                  response[4] == pendingCANMode.rawValue else {
+                status = "FAIL: invalid CAN mode response."
+                return
+            }
+
+            switch response[5] {
+            case 0:
+                status = "PASS: \(pendingCANMode.title) selected; CAN frame 0x321 queued."
+                canResponseSummary = "Waiting for CAN ID 0x432…"
+                canResponseData = ""
+                canPollingEnabled = true
+                scheduleCANPoll(after: 0.1)
+            case 1:
+                status = "FAIL: KW36 rejected the CAN mode command."
+            default:
+                status = "FAIL: KW36 could not configure or queue the CAN frame."
+            }
+            return
+        }
+
+        guard pendingCANPoll else {
             inputBuffer.removeAll()
             return
         }
-        guard inputBuffer.count >= 6 else { return }
+        guard inputBuffer.count >= 12 else { return }
 
-        let response = [UInt8](inputBuffer.prefix(6))
-        inputBuffer.removeAll()
-        canModeTimeout?.cancel()
-        canModeTimeout = nil
-        self.pendingCANMode = nil
-
-        guard Data(response.prefix(4)) == canModeCommandHeader,
-              response[4] == pendingCANMode.rawValue else {
-            status = "FAIL: invalid CAN mode response."
+        let responseHeader = [UInt8](inputBuffer.prefix(12))
+        guard Data(responseHeader.prefix(4)) == canModeCommandHeader,
+              responseHeader[4] == 0x02 else {
+            failTransfer("invalid CAN receive response.")
             return
         }
 
+        let payloadLength = Int(responseHeader[7])
+        guard payloadLength <= 64 else {
+            failTransfer("CAN receive response length exceeds 64 bytes.")
+            return
+        }
+        let responseLength = 12 + payloadLength
+        guard inputBuffer.count >= responseLength else { return }
+
+        let response = [UInt8](inputBuffer.prefix(responseLength))
+        inputBuffer.removeFirst(responseLength)
+        canModeTimeout?.cancel()
+        canModeTimeout = nil
+        pendingCANPoll = false
+
         switch response[5] {
         case 0:
-            status = "PASS: \(pendingCANMode.title) selected; CAN frame 0x321 queued."
+            break
         case 1:
-            status = "FAIL: KW36 rejected the CAN mode command."
+            let flags = response[6]
+            let identifier = (UInt32(response[8]) << 24) |
+                (UInt32(response[9]) << 16) |
+                (UInt32(response[10]) << 8) |
+                UInt32(response[11])
+            let payload = Array(response[12..<responseLength])
+            let frameType = (flags & 0x01) != 0 ? "CAN FD" : "CAN 2.0"
+            let brs = (flags & 0x02) != 0 ? " · BRS" : ""
+            let overrun = (flags & 0x04) != 0 ? " · RX overrun" : ""
+            canResponseSummary = String(
+                format: "ID 0x%03X · %@%@ · %d bytes%@",
+                identifier,
+                frameType,
+                brs,
+                payload.count,
+                overrun
+            )
+            canResponseData = formatCANPayload(payload)
+            status = "CAN response received on ID 0x432 (\(payload.count) bytes)."
         default:
-            status = "FAIL: KW36 could not configure or queue the CAN frame."
+            status = "FAIL: KW36 could not read CAN ID 0x432."
+            canPollingEnabled = false
         }
+
+        if canPollingEnabled {
+            scheduleCANPoll(after: 0.1)
+        }
+    }
+
+    private func scheduleCANPoll(after delay: TimeInterval) {
+        guard canPollingEnabled, channel != nil else { return }
+
+        canPollTimer?.cancel()
+        let timer = DispatchWorkItem { [weak self] in
+            self?.pollCANResponse()
+        }
+        canPollTimer = timer
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: timer)
+    }
+
+    private func pollCANResponse() {
+        guard canPollingEnabled, channel != nil else { return }
+        guard !pendingCANPoll, pendingCANMode == nil, pendingOutput.isEmpty else {
+            scheduleCANPoll(after: 0.1)
+            return
+        }
+
+        pendingCANPoll = true
+        var command = canModeCommandHeader
+        command.append(0x02)
+
+        let timeout = DispatchWorkItem { [weak self] in
+            guard let self, self.pendingCANPoll else { return }
+            self.pendingCANPoll = false
+            self.canPollingEnabled = false
+            self.status = "FAIL: timed out waiting for CAN ID 0x432."
+        }
+        canModeTimeout = timeout
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: timeout)
+        queueOutput(command)
+    }
+
+    private func formatCANPayload(_ bytes: [UInt8]) -> String {
+        stride(from: 0, to: bytes.count, by: 16).map { offset in
+            bytes[offset..<min(offset + 16, bytes.count)]
+                .map { String(format: "%02X", $0) }
+                .joined(separator: " ")
+        }
+        .joined(separator: "\n")
     }
 
     private func failTransfer(_ message: String) {
         echoTimeout?.cancel()
         canModeTimeout?.cancel()
         canModeTimeout = nil
+        canPollTimer?.cancel()
+        canPollTimer = nil
+        canPollingEnabled = false
+        pendingCANPoll = false
         pendingCANMode = nil
         inputBuffer.removeAll()
         pendingOutput.removeAll()

@@ -620,6 +620,16 @@ void FLEXCAN_FDInit(CAN_Type *base, const flexcan_config_t *config, uint32_t sou
     /* Enter Freeze Mode. */
     FLEXCAN_EnterFreezeMode(base);
     base->MCR |= CAN_MCR_FDEN_MASK;
+    if (brs)
+    {
+        //base->FDCTRL |= CAN_FDCTRL_TDCEN_MASK;
+        //base->FDCTRL |= CAN_FDCTRL_TDCOFF(6u);
+        base->FDCTRL &= ~CAN_FDCTRL_TDCEN_MASK;
+    }
+    else
+    {
+        base->FDCTRL &= ~CAN_FDCTRL_TDCEN_MASK;
+    }
     base->FDCTRL |= CAN_FDCTRL_MBDSR0(dataSize);
 #if defined(CAN_FDCTRL_MBDSR1_MASK)
     base->FDCTRL |= CAN_FDCTRL_MBDSR1(dataSize);
@@ -1714,6 +1724,10 @@ status_t FLEXCAN_ReadFDRxMb(CAN_Type *base, uint8_t mbIdx, flexcan_fd_frame_t *r
 
         /* Get the message length. */
         rxFrame->length = (cs_temp & CAN_CS_DLC_MASK) >> CAN_CS_DLC_SHIFT;
+
+        rxFrame->esi = (cs_temp & CAN_CS_ESI_MASK) != 0U;
+        rxFrame->brs = (cs_temp & CAN_CS_BRS_MASK) != 0U;
+        rxFrame->edl = (cs_temp & CAN_CS_EDL_MASK) != 0U;
 
         /* Get the time stamp. */
         rxFrame->timestamp = (cs_temp & CAN_CS_TIME_STAMP_MASK) >> CAN_CS_TIME_STAMP_SHIFT;

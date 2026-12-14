@@ -6,7 +6,7 @@
  * Generated linker script file for MKW36Z512xxx4
  * Created from memory.ldt by FMCreateLinkMemory
  * Using Freemarker v2.3.30
- * MCUXpresso IDE v25.6 [Build 136] [2025-06-27] on Dec 13, 2026, 2:06:29 PM
+ * MCUXpresso IDE v25.6 [Build 136] [2025-06-27] on Dec 14, 2026, 10:08:44 AM
  */
 
 MEMORY
