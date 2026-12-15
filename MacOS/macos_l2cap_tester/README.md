@@ -43,12 +43,11 @@ sh build.sh
 open build/KW36L2CAPTester.app
 ```
 
-Allow Bluetooth access when macOS prompts. On the board, press PB1 (PTB18,
-active low) to start advertising; the PTC2 button is PB2 and does not start
-advertising. The red OpenSDA LED marked LED1 is reset-related, not an
-advertising indicator. Click **Scan**, select `KW36_DOBLE`, and wait for the
-handshake result. The app keeps the BLE connection and channel open until you
-click **Disconnect**.
+Allow Bluetooth access when macOS prompts. The KW36 starts advertising
+automatically after BLE initialization; no button press is required. The red
+OpenSDA LED marked LED1 is reset-related, not an advertising indicator. Click
+**Scan**, select `KW36_DOBLE`, and wait for the handshake result. The app keeps
+the BLE connection and channel open until you click **Disconnect**.
 
 After the handshake passes, use **CAN 2.0 · 500 kbps** or
 **CAN FD · 500/2000 kbps** to switch CAN0. Each command queues one standard

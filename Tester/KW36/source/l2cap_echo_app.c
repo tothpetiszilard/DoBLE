@@ -189,17 +189,7 @@ void BleApp_Start(void)
 ********************************************************************************** */
 void BleApp_HandleKeys(key_event_t events)
 {
-    switch (events)
-    {
-        case gKBD_EventPressPB1_c:
-        {
-            BleApp_Start();
-            break;
-        }
-        default:
-            ; /* For MISRA compliance */
-            break;
-    }
+    (void)events;
 }
 
 /*! *********************************************************************************
@@ -287,6 +277,8 @@ static void BleApp_Config(void)
     /* Allocate application timer */
     mAdvTimerId = TMR_AllocateTimer();
     mBatteryMeasurementTimerId = TMR_AllocateTimer();
+
+    BleApp_Start();
 }
 
 /*! *********************************************************************************
