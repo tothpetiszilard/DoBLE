@@ -4,9 +4,16 @@ import Foundation
 import SwiftUI
 
 private let echoPsm = CBL2CAPPSM(0x004F)
-private let targetName = "KW36_ECHO"
-private let echoProbe = Data((0..<64).map { UInt8(truncatingIfNeeded: $0 * 37) })
+private let targetName = "KW36_DOBLE"
 private let canModeCommandHeader = Data([0x43, 0x41, 0x4E, 0x01])
+private let handshakeResponseLength = 17
+private let handshakeResponseType: UInt8 = 0x81
+private let handshakeProtocolMajor: UInt8 = 1
+private let handshakeProtocolMinor: UInt8 = 0
+private let handshakeClientMacOS: UInt8 = 1
+private let handshakeDeviceKW36: UInt8 = 1
+private let handshakeCapabilityCAN: UInt8 = 0x01
+private let handshakeCapabilityCANFD: UInt8 = 0x02
 
 private enum CANMode: UInt8 {
     case classic = 0
@@ -45,12 +52,19 @@ private struct ContentView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("KW36 L2CAP Echo + CAN Mode")
+            Text("KW36 DoBLE Tester")
                 .font(.title2.bold())
 
             Text(bluetooth.status)
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
+
+            GroupBox("Handshake") {
+                Text(bluetooth.handshakeSummary)
+                    .font(.caption)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
 
             HStack {
                 Button(bluetooth.isScanning ? "Stop Scan" : "Scan") {
@@ -105,7 +119,7 @@ private struct ContentView: View {
                 .disabled(!bluetooth.canConnect || device.name != targetName)
             }
 
-            Text("Connect to KW36_ECHO on PSM 0x004F. After the 64-byte echo passes, select a CAN mode. The app displays received CAN data from ID 0x432.")
+            Text("Connect to KW36_DOBLE on PSM 0x004F. The app exchanges protocol and version metadata before enabling CAN mode controls. Received CAN data from ID 0x432 is displayed above.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -119,6 +133,7 @@ private final class BluetoothController: NSObject, ObservableObject {
     @Published private(set) var devices: [DiscoveredPeripheral] = []
     @Published private(set) var isScanning = false
     @Published private(set) var hasActiveConnection = false
+    @Published private(set) var handshakeSummary = "Not connected."
     @Published private(set) var canResponseSummary = "No response received yet."
     @Published private(set) var canResponseData = ""
 
@@ -129,8 +144,10 @@ private final class BluetoothController: NSObject, ObservableObject {
     private var pendingOutput = Data()
     private var outputOffset = 0
     private var pendingCANMode: CANMode?
-    private var echoVerified = false
-    private var echoTimeout: DispatchWorkItem?
+    private var handshakeComplete = false
+    private var pendingHandshake = false
+    private var clientVersion: [UInt8] = []
+    private var handshakeTimeout: DispatchWorkItem?
     private var canModeTimeout: DispatchWorkItem?
     private var canPollTimer: DispatchWorkItem?
     private var canPollingEnabled = false
@@ -145,7 +162,7 @@ private final class BluetoothController: NSObject, ObservableObject {
     }
 
     var canSendCANModeCommand: Bool {
-        channel != nil && echoVerified && pendingCANMode == nil && !pendingCANPoll && pendingOutput.isEmpty
+        channel != nil && handshakeComplete && pendingCANMode == nil && !pendingCANPoll && pendingOutput.isEmpty
     }
 
     override init() {
@@ -207,8 +224,8 @@ private final class BluetoothController: NSObject, ObservableObject {
     }
 
     private func closeChannelStreams() {
-        echoTimeout?.cancel()
-        echoTimeout = nil
+        handshakeTimeout?.cancel()
+        handshakeTimeout = nil
         canModeTimeout?.cancel()
         canModeTimeout = nil
         canPollTimer?.cancel()
@@ -216,9 +233,13 @@ private final class BluetoothController: NSObject, ObservableObject {
         canPollingEnabled = false
         pendingCANPoll = false
         pendingCANMode = nil
+        handshakeComplete = false
+        pendingHandshake = false
+        clientVersion.removeAll()
         inputBuffer.removeAll()
         pendingOutput.removeAll()
         outputOffset = 0
+        handshakeSummary = "Not connected."
         canResponseSummary = "No response received yet."
         canResponseData = ""
         guard let channel else { return }
@@ -284,8 +305,8 @@ private final class BluetoothController: NSObject, ObservableObject {
         outputOffset = 0
         if let pendingCANMode {
             status = "Sent \(pendingCANMode.title) command; waiting for KW36…"
-        } else if !echoVerified {
-            status = "Sent \(echoProbe.count) bytes; waiting for the echo…"
+        } else if pendingHandshake {
+            status = "Sent handshake; waiting for KW36 metadata…"
         }
     }
 
@@ -307,18 +328,53 @@ private final class BluetoothController: NSObject, ObservableObject {
     }
 
     private func processIncomingData() {
-        if !echoVerified {
-            guard inputBuffer.count >= echoProbe.count else { return }
+        if !handshakeComplete {
+            guard pendingHandshake, inputBuffer.count >= handshakeResponseLength else { return }
 
-            let receivedEcho = Data(inputBuffer.prefix(echoProbe.count))
-            inputBuffer.removeFirst(echoProbe.count)
-            echoVerified = receivedEcho == echoProbe
-            echoTimeout?.cancel()
-            if !echoVerified {
-                failTransfer("echoed bytes differ from the probe.")
+            let response = [UInt8](inputBuffer.prefix(handshakeResponseLength))
+            inputBuffer.removeFirst(handshakeResponseLength)
+            handshakeTimeout?.cancel()
+            handshakeTimeout = nil
+
+            guard Array(response[0..<4]) == Array("DBLE".utf8),
+                  response[4] == handshakeResponseType else {
+                failTransfer("invalid handshake response signature.")
                 return
             }
-            status = "PASS: Mac ↔ KW36 L2CAP echo verified (\(echoProbe.count) bytes)."
+            guard response[5] == handshakeProtocolMajor,
+                  response[6] == handshakeProtocolMinor else {
+                failTransfer("KW36 protocol version \(response[5]).\(response[6]) is incompatible.")
+                return
+            }
+            guard Array(response[7...9]) == clientVersion else {
+                failTransfer("KW36 handshake did not echo the Mac app metadata.")
+                return
+            }
+            guard response[10] == handshakeClientMacOS else {
+                failTransfer("KW36 handshake did not echo the macOS client type.")
+                return
+            }
+            guard response[11] == handshakeDeviceKW36 else {
+                failTransfer("peer reported an unknown microcontroller type (\(response[11])).")
+                return
+            }
+            guard response[16] == 0 else {
+                let reason = response[16] == 1 ? "protocol version" : "client type"
+                failTransfer("KW36 rejected the handshake because of an unsupported \(reason).")
+                return
+            }
+
+            let firmwareVersion = "\(response[12]).\(response[13]).\(response[14])"
+            let capabilities = [
+                (response[15] & handshakeCapabilityCAN) != 0 ? "CAN" : nil,
+                (response[15] & handshakeCapabilityCANFD) != 0 ? "CAN FD" : nil
+            ].compactMap { $0 }.joined(separator: ", ")
+            let appVersion = clientVersion.map(String.init).joined(separator: ".")
+            handshakeComplete = true
+            pendingHandshake = false
+            handshakeSummary = "Mac app \(appVersion) ↔ KW36 firmware \(firmwareVersion) · protocol \(response[5]).\(response[6]) · \(capabilities)"
+            status = "PASS: handshake complete with KW36."
+            return
         }
 
         if let pendingCANMode {
@@ -454,7 +510,9 @@ private final class BluetoothController: NSObject, ObservableObject {
     }
 
     private func failTransfer(_ message: String) {
-        echoTimeout?.cancel()
+        handshakeTimeout?.cancel()
+        handshakeTimeout = nil
+        pendingHandshake = false
         canModeTimeout?.cancel()
         canModeTimeout = nil
         canPollTimer?.cancel()
@@ -465,6 +523,9 @@ private final class BluetoothController: NSObject, ObservableObject {
         inputBuffer.removeAll()
         pendingOutput.removeAll()
         outputOffset = 0
+        if !handshakeComplete {
+            handshakeSummary = "Handshake failed."
+        }
         status = "FAIL: \(message)"
     }
 }
@@ -558,11 +619,16 @@ extension BluetoothController: CBPeripheralDelegate {
 
         self.channel = channel
         inputBuffer.removeAll(keepingCapacity: true)
-        pendingOutput = echoProbe
+        guard let request = makeHandshakeRequest() else {
+            failTransfer("the app version in Info.plist must contain up to three numeric components.")
+            return
+        }
+        pendingOutput = request
         outputOffset = 0
         pendingCANMode = nil
-        echoVerified = false
-        status = "L2CAP channel open. Sending a \(echoProbe.count)-byte test probe…"
+        handshakeComplete = false
+        pendingHandshake = true
+        status = "L2CAP channel open. Sending handshake…"
 
         channel.inputStream.delegate = self
         channel.outputStream.delegate = self
@@ -572,11 +638,35 @@ extension BluetoothController: CBPeripheralDelegate {
         channel.outputStream.open()
 
         let timeout = DispatchWorkItem { [weak self] in
-            guard let self, self.channel != nil, !self.echoVerified else { return }
-            self.failTransfer("timed out waiting for the complete echo.")
+            guard let self, self.channel != nil, !self.handshakeComplete else { return }
+            self.failTransfer("timed out waiting for the handshake response.")
         }
-        echoTimeout = timeout
+        handshakeTimeout = timeout
         DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: timeout)
+    }
+
+    private func makeHandshakeRequest() -> Data? {
+        guard let versionString = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String else {
+            return nil
+        }
+        let components = versionString.split(separator: ".", omittingEmptySubsequences: false)
+        guard (1...3).contains(components.count) else {
+            return nil
+        }
+
+        var version: [UInt8] = []
+        for component in components {
+            guard let value = UInt8(component) else { return nil }
+            version.append(value)
+        }
+
+        clientVersion = version + Array(repeating: 0, count: 3 - version.count)
+        return Data([
+            0x44, 0x42, 0x4C, 0x45, 0x01,
+            handshakeProtocolMajor, handshakeProtocolMinor,
+            clientVersion[0], clientVersion[1], clientVersion[2],
+            handshakeClientMacOS
+        ])
     }
 }
 
@@ -588,9 +678,9 @@ extension BluetoothController: StreamDelegate {
             writePendingData(to: channel.outputStream)
         } else if aStream === channel.inputStream && eventCode.contains(.hasBytesAvailable) {
             readIncoming(from: channel.inputStream)
-        } else if eventCode.contains(.errorOccurred) && (!echoVerified || pendingCANMode != nil) {
+        } else if eventCode.contains(.errorOccurred) && (!handshakeComplete || pendingCANMode != nil) {
             failTransfer(aStream.streamError?.localizedDescription ?? "stream error")
-        } else if eventCode.contains(.endEncountered) && (!echoVerified || pendingCANMode != nil) {
+        } else if eventCode.contains(.endEncountered) && (!handshakeComplete || pendingCANMode != nil) {
             failTransfer("stream ended before the expected response arrived")
         }
     }

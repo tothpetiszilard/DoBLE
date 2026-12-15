@@ -8,6 +8,22 @@
 #define mL2capEchoPsm_c              (0x004FU)
 #define mL2capEchoMaxSduLength_c     (512U)
 #define mL2capEchoInitialCredits_c   (64U)
+#define mHandshakeRequestLength_c    (11U)
+#define mHandshakeResponseLength_c   (17U)
+#define mHandshakeRequestType_c      (0x01U)
+#define mHandshakeResponseType_c     (0x81U)
+#define mHandshakeProtocolMajor_c    (1U)
+#define mHandshakeProtocolMinor_c    (0U)
+#define mHandshakeClientMacOS_c      (1U)
+#define mHandshakeDeviceKw36_c       (1U)
+#define mHandshakeFirmwareMajor_c    (0U)
+#define mHandshakeFirmwareMinor_c    (1U)
+#define mHandshakeFirmwarePatch_c    (0U)
+#define mHandshakeCapabilityCan_c    (0x01U)
+#define mHandshakeCapabilityCanFd_c  (0x02U)
+#define mHandshakeStatusOk_c         (0U)
+#define mHandshakeStatusProtocol_c   (1U)
+#define mHandshakeStatusClient_c     (2U)
 #define mCanModeCommandVersion_c     (0x01U)
 #define mCanModeCommandLength_c      (5U)
 #define mCanModeResponseLength_c     (6U)
@@ -30,11 +46,52 @@ static void L2capEcho_SendData(deviceId_t deviceId,
     }
 }
 
+static void L2capEcho_HandleHandshake(deviceId_t deviceId,
+                                      uint16_t channelId,
+                                      const uint8_t *pRequest)
+{
+    uint8_t response[mHandshakeResponseLength_c] = {
+        'D', 'B', 'L', 'E', mHandshakeResponseType_c,
+        mHandshakeProtocolMajor_c, mHandshakeProtocolMinor_c,
+        pRequest[7], pRequest[8], pRequest[9], pRequest[10],
+        mHandshakeDeviceKw36_c,
+        mHandshakeFirmwareMajor_c, mHandshakeFirmwareMinor_c, mHandshakeFirmwarePatch_c,
+        mHandshakeCapabilityCan_c | mHandshakeCapabilityCanFd_c,
+        mHandshakeStatusOk_c
+    };
+
+    if ((pRequest[5] != mHandshakeProtocolMajor_c) ||
+        (pRequest[6] != mHandshakeProtocolMinor_c))
+    {
+        response[16] = mHandshakeStatusProtocol_c;
+    }
+    else if (pRequest[10] != mHandshakeClientMacOS_c)
+    {
+        response[16] = mHandshakeStatusClient_c;
+    }
+
+    L2capEcho_SendData(deviceId, channelId, response, sizeof(response));
+}
+
 static void L2capEcho_DataCallback(deviceId_t deviceId,
                                    uint16_t channelId,
                                    uint8_t *pPacket,
                                    uint16_t packetLength)
 {
+    if ((packetLength >= 5U) &&
+        (pPacket[0] == 'D') &&
+        (pPacket[1] == 'B') &&
+        (pPacket[2] == 'L') &&
+        (pPacket[3] == 'E') &&
+        (pPacket[4] == mHandshakeRequestType_c))
+    {
+        if (packetLength == mHandshakeRequestLength_c)
+        {
+            L2capEcho_HandleHandshake(deviceId, channelId, pPacket);
+        }
+        return;
+    }
+
     if ((packetLength == mCanModeCommandLength_c) &&
         (pPacket[0] == 'C') &&
         (pPacket[1] == 'A') &&
@@ -97,8 +154,6 @@ static void L2capEcho_DataCallback(deviceId_t deviceId,
         L2capEcho_SendData(deviceId, channelId, response, sizeof(response));
         return;
     }
-
-    L2capEcho_SendData(deviceId, channelId, pPacket, packetLength);
 }
 
 static void L2capEcho_ControlCallback(l2capControlMessage_t *pMessage)

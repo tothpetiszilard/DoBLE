@@ -1,5 +1,5 @@
 /*! *********************************************************************************
- * \defgroup BLE L2CAP Echo
+ * \defgroup BLE DoBLE L2CAP
  * @{
  ********************************************************************************** */
 /*! *********************************************************************************
@@ -9,7 +9,7 @@
 *
 * \file
 *
-* This file is the interface file for the BLE L2CAP echo test application
+* This file is the interface file for the BLE DoBLE test application
 *
 * SPDX-License-Identifier: BSD-3-Clause
 ********************************************************************************** */

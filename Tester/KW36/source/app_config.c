@@ -75,9 +75,9 @@ static gapAdStructure_t advScanStruct[2] = {
     .aData = (uint8_t *)adData0
   },
   {
-    .length = 9 + 1,
+    .length = 10 + 1,
     .adType = gAdShortenedLocalName_c,
-    .aData = (uint8_t*)"KW36_ECHO"
+    .aData = (uint8_t*)"KW36_DOBLE"
   }
 };
 
