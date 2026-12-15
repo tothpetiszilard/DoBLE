@@ -23,6 +23,10 @@ typedef struct _can_rx_frame
 } canRxFrame_t;
 
 status_t CAN_SetModeAndTransmit(canMode_t mode);
+status_t CAN_ConfigureForDiagnostics(void);
+void CAN_ReleaseDiagnostics(void);
+status_t CAN_SendDiagnosticFrame(uint16_t identifier, uint8_t length, const uint8_t *data);
+status_t CAN_WaitReadDiagnosticFrame(canRxFrame_t *frame, uint32_t timeoutMs, bool *hasFrame);
 status_t CAN_TryReadResponse(canRxFrame_t *frame, bool *hasFrame);
 
 #endif

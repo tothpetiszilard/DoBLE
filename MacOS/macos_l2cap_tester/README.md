@@ -57,5 +57,32 @@ sending the command so the frame can be ACKed.
 After selecting a mode, the tester polls for a standard data response on CAN ID
 `0x432` and displays the latest frame's format, flags, and payload bytes.
 
+## On-demand KWP2000 DID read
+
+Enter an ECU address and local identifier as hexadecimal bytes and click
+**Read DID**. The request is an 8-byte L2CAP SDU:
+
+| Offset | Value |
+| --- | --- |
+| 0–3 | ASCII `DBLE` |
+| 4 | Message type `0x02` (READ_DID) |
+| 5 | Diagnostic command version `1` |
+| 6 | ECU address |
+| 7 | KWP local identifier (DID) |
+
+The KW36 starts the TP2.0 connection and KWP session setup only after this
+request. It performs the donor stack's session (`0x10 0x89`), ECU identification
+(`0x1A 0x9B`), and routine (`0x31 0xB8 0x00 0x00`) setup before requesting the
+DID (`0x21 <DID>`). A successful response is 22 bytes: `DBLE`, type `0x82`,
+version `1`, status `0`, echoed ECU and DID, data length `12`, then the 12-byte
+DID data. Error responses have a zero data length and status `1` invalid
+request, `2` busy, `3` CAN setup failure, `4` KWP/ECU failure, or `5` timeout.
+Status `6` means the KW36 could not initialize the diagnostic stack.
+
+The first diagnostic request switches CAN0 to classic CAN at 500 kbps without
+sending the CAN test frame. The TP2.0/KWP session is kept for subsequent DID
+reads and closed when the L2CAP channel or BLE connection disconnects. CAN
+mode changes are unavailable while this diagnostic session is active.
+
 Finding the peripheral confirms BLE advertising; **L2CAP channel open** confirms
 the CoC connection; a **PASS** confirms the metadata handshake.

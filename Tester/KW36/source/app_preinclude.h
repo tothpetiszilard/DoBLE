@@ -133,7 +133,7 @@
 #define gMainThreadStackSize_c  1024
            
 /* Defines total heap size used by the OS */
-#define gTotalHeapSize_c        8500
+#define gTotalHeapSize_c        11000
            
 /*! *********************************************************************************
  * 	BLE Stack Configuration

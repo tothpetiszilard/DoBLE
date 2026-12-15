@@ -6,26 +6,38 @@
 C_SRCS += \
 ../source/app_config.c \
 ../source/can_boot_frame.c \
+../source/diagcore.c \
+../source/kwp.c \
 ../source/l2cap_echo.c \
 ../source/l2cap_echo_app.c \
 ../source/mtb.c \
-../source/semihost_hardfault.c 
+../source/semihost_hardfault.c \
+../source/vwtp.c \
+../source/vwtp_cfg.c 
 
 C_DEPS += \
 ./source/app_config.d \
 ./source/can_boot_frame.d \
+./source/diagcore.d \
+./source/kwp.d \
 ./source/l2cap_echo.d \
 ./source/l2cap_echo_app.d \
 ./source/mtb.d \
-./source/semihost_hardfault.d 
+./source/semihost_hardfault.d \
+./source/vwtp.d \
+./source/vwtp_cfg.d 
 
 OBJS += \
 ./source/app_config.o \
 ./source/can_boot_frame.o \
+./source/diagcore.o \
+./source/kwp.o \
 ./source/l2cap_echo.o \
 ./source/l2cap_echo_app.o \
 ./source/mtb.o \
-./source/semihost_hardfault.o 
+./source/semihost_hardfault.o \
+./source/vwtp.o \
+./source/vwtp_cfg.o 
 
 
 # Each subdirectory must supply rules for building sources it contributes
@@ -40,7 +52,7 @@ source/%.o: ../source/%.c source/subdir.mk
 clean: clean-source
 
 clean-source:
-	-$(RM) ./source/app_config.d ./source/app_config.o ./source/can_boot_frame.d ./source/can_boot_frame.o ./source/l2cap_echo.d ./source/l2cap_echo.o ./source/l2cap_echo_app.d ./source/l2cap_echo_app.o ./source/mtb.d ./source/mtb.o ./source/semihost_hardfault.d ./source/semihost_hardfault.o
+	-$(RM) ./source/app_config.d ./source/app_config.o ./source/can_boot_frame.d ./source/can_boot_frame.o ./source/diagcore.d ./source/diagcore.o ./source/kwp.d ./source/kwp.o ./source/l2cap_echo.d ./source/l2cap_echo.o ./source/l2cap_echo_app.d ./source/l2cap_echo_app.o ./source/mtb.d ./source/mtb.o ./source/semihost_hardfault.d ./source/semihost_hardfault.o ./source/vwtp.d ./source/vwtp.o ./source/vwtp_cfg.d ./source/vwtp_cfg.o
 
 .PHONY: clean-source
 

@@ -53,3 +53,30 @@ dkms.conf
 
 # debug information files
 *.dwo
+
+# macOS metadata
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+Icon?
+
+# Temporary and editor backup files
+*.tmp
+*.temp
+*.bak
+*.orig
+*.rej
+*.swp
+*.swo
+*~
+*.log
+
+# Firmware build outputs
+*.axf
+*.bin
+*.srec
+*.mot
+
+# MCUXpresso workspace metadata
+.metadata/

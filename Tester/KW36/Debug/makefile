@@ -78,7 +78,7 @@ main-build: kw36_doble_tester.axf
 kw36_doble_tester.axf: $(OBJS) $(USER_OBJS) makefile $(OPTIONAL_TOOL_DEPS)
 	@echo 'Building target: $@'
 	@echo 'Invoking: MCU Linker'
-	arm-none-eabi-gcc -L"/Users/tothpetiszilard/Data/KW36/DoBLE/Tester/KW36/libs" -Xlinker -Map="kw36_doble_tester.map" -Xlinker --gc-sections -Xlinker -print-memory-usage -Xlinker --defsym=gUseNVMLink_d=1 -Xlinker --defsym=gUseBootloaderLink_d=1 -Xlinker --defsym=__ram_vector_table__=1 -Xlinker --sort-section=alignment -Xlinker --cref -mcpu=cortex-m0plus -mthumb -T "kw36_doble_tester_Debug.ld" -o "kw36_doble_tester.axf" $(OBJS) $(USER_OBJS) $(LIBS) -lm -lc -lgcc -lnosys -l_ble_kw36z_controller_gcc -l_ble_5-0_host_peripheral_cm0p_gcc -l_crypto_m0
+	arm-none-eabi-gcc -L"/Users/tothpetiszilard/Data/KW36/DoBLE/Tester/KW36/libs" -Xlinker -Map="kw36_doble_tester.map" -Xlinker --gc-sections -Xlinker -print-memory-usage -Xlinker --defsym=gUseNVMLink_d=1 -Xlinker --defsym=gUseBootloaderLink_d=1 -Xlinker --defsym=__ram_vector_table__=1 -Xlinker --sort-section=alignment -Xlinker --cref -mcpu=cortex-m0plus -mthumb -T kw36_doble_tester_Debug.ld -o "kw36_doble_tester.axf" $(OBJS) $(USER_OBJS) $(LIBS) -lm -lc -lgcc -lnosys -l_ble_kw36z_controller_gcc -l_ble_5-0_host_peripheral_cm0p_gcc -l_crypto_m0
 	@echo 'Finished building target: $@'
 	@echo ' '
 
