@@ -1,5 +1,7 @@
+import csv
 import tkinter as tk
 import unittest
+from datetime import datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -123,6 +125,50 @@ class ReplyTests(unittest.TestCase):
 
 
 class DemoGUI(unittest.TestCase):
+    def test_csv_logs_fresh_selected_replies_and_appends_on_restart(self):
+        try:
+            root = tk.Tk()
+        except tk.TclError as error:
+            self.skipTest(f"No Tk display: {error}")
+        root.withdraw()
+        tester = Tester(root, demo=True)
+        self.addCleanup(tester.exit)
+        tester.toggle_connection()
+        tester.read_events()
+        tester.blocks.selection_set(("1", "3"))
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "measurements.csv"
+            with patch("tester.filedialog.asksaveasfilename", return_value=str(path)):
+                tester.toggle_logging()
+                tester.toggle_polling()
+                tester.read_events()
+                tester.cancel_poll_timer()
+                tester.poll_next()
+                tester.blocks.selection_remove("3")
+                tester.read_events()
+                tester.cancel_poll_timer()
+                tester.pending = (0x21, 1)
+                tester.finish_read("OK", "7F 21 31")
+                tester.toggle_polling()
+                tester.toggle_logging()
+
+                # CSV files need not end in a newline before appending.
+                path.write_bytes(path.read_bytes().rstrip(b"\r\n"))
+                tester.toggle_logging()
+                tester.toggle_polling()
+                tester.read_events()
+                tester.disconnect("Disconnected")
+            with path.open(newline="", encoding="utf-8") as file:
+                rows = list(csv.DictReader(file))
+            self.assertEqual(len(rows), 2)
+            for row in rows:
+                self.assertEqual((row["ecu_hex"], row["did"]), ("07", "1"))
+                self.assertTrue(row["field_1"].endswith(" rpm"))
+                self.assertTrue(row["payload_hex"].startswith("01 32 "))
+                self.assertEqual(datetime.fromisoformat(row["timestamp_utc"]).utcoffset(), timedelta(0))
+            self.assertNotEqual(rows[0]["payload_hex"], rows[1]["payload_hex"])
+            self.assertIsNone(tester.log_file)
+
     def test_dtc_clear_requires_confirmation_and_readback(self):
         try:
             root = tk.Tk()

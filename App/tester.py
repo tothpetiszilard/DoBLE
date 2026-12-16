@@ -5,6 +5,7 @@ import subprocess
 import sys
 import threading
 import tkinter as tk
+from datetime import datetime, timezone
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
@@ -16,6 +17,7 @@ IDENTIFICATION = (0x1A, 0x9B)
 HARDWARE_ID = (0x1A, 0x91)
 READ_DTCS = (0x18, 0x02, 0xFF, 0x00)
 CLEAR_DTCS = (0x14, 0xFF, 0x00)
+CSV_HEADER = ["timestamp_utc", "ecu_hex", "did", "field_1", "field_2", "field_3", "field_4", "payload_hex"]
 CLUSTER_LABEL = "8P0-920-xxx-17-MY7.lbl"
 ECUS = {
     "01 - Engine": (0x01, (1, 7, 29, 62, 67, 74)),
@@ -263,6 +265,8 @@ class Tester:
         self.verifying_clear = False
         self.pending = None
         self.poll_timer = None
+        self.log_file = None
+        self.log_status = tk.StringVar()
         self.last_ecu = None
         self.payloads = {}
         self.labels = {}
@@ -369,6 +373,9 @@ class Tester:
         ttk.Button(bottom, text="Add block (0-255)", command=self.add_block).pack(side="left", padx=4)
         self.poll_button = ttk.Button(bottom, text="Start live polling", command=self.toggle_polling)
         self.poll_button.pack(side="right")
+        self.log_button = ttk.Button(bottom, text="Start CSV logging...", command=self.toggle_logging)
+        self.log_button.pack(side="left", padx=8)
+        ttk.Label(frame, textvariable=self.log_status, wraplength=680).pack(anchor="w")
         ttk.Label(frame, textvariable=self.status, wraplength=680).pack(anchor="w")
         self.reset_blocks()
         self.update_controls()
@@ -562,6 +569,62 @@ class Tester:
             self.clear_button.configure(state="normal" if self.ready and idle else "disabled")
         self.poll_button.configure(text="Stop live polling" if self.polling else "Start live polling",
                                    state="normal" if self.ready and (idle or self.polling) else "disabled")
+        self.log_button.configure(text="Stop CSV logging" if self.log_file else "Start CSV logging...",
+                                  state="normal" if self.ready else "disabled")
+
+    def toggle_logging(self):
+        if self.log_file:
+            self.stop_logging("CSV logging stopped.")
+            return
+        name = filedialog.asksaveasfilename(
+            parent=self.root, title="Append measurements to CSV", defaultextension=".csv",
+            filetypes=[("CSV files", "*.csv")], confirmoverwrite=False,
+        )
+        if not name or not self.ready:
+            return
+        try:
+            self.log_file = open(name, "a+", encoding="utf-8", newline="")
+            self.log_file.seek(0)
+            header = next(csv.reader(self.log_file, strict=True), None)
+            if header is None:
+                csv.writer(self.log_file).writerow(CSV_HEADER)
+            elif header != CSV_HEADER:
+                raise ValueError("the existing file has a different CSV header")
+            else:
+                self.log_file.seek(0, 2)
+                self.log_file.buffer.seek(-1, 2)
+                last_byte = self.log_file.buffer.read(1)
+                self.log_file.seek(0, 2)
+                if last_byte not in (b"\n", b"\r"):
+                    self.log_file.write("\n")
+            self.log_file.flush()
+        except (OSError, ValueError, csv.Error) as error:
+            self.stop_logging(f"Could not open CSV log: {error}")
+        else:
+            self.log_status.set(f"CSV log: {name} (while polling)")
+            self.update_controls()
+
+    def stop_logging(self, message):
+        log_file, self.log_file = self.log_file, None
+        if log_file:
+            try:
+                log_file.close()
+            except OSError as error:
+                message += f" Could not close CSV log: {error}"
+        self.log_status.set(message)
+        self.update_controls()
+
+    def log_measurement(self, did, data):
+        if not self.log_file or not self.polling or str(did) not in self.blocks.selection():
+            return
+        try:
+            timestamp = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+            csv.writer(self.log_file).writerow(
+                (timestamp, f"{self.last_ecu:02X}", did, *block_fields(data), data.hex(" ").upper())
+            )
+            self.log_file.flush()
+        except OSError as error:
+            self.stop_logging(f"CSV logging stopped: {error}")
 
     def toggle_connection(self):
         if self.bridge:
@@ -591,6 +654,8 @@ class Tester:
             self.bridge.close()
         self.bridge = self.pending = None
         self.ready = self.polling = False
+        if self.log_file:
+            self.stop_logging("CSV logging stopped on disconnect.")
         self.reset_identity()
         self.payloads.clear()
         self.show_payload()
@@ -742,7 +807,9 @@ class Tester:
                 self.set_coding(coding)
                 self.status.set("ECU ID received.")
             else:
-                self.payloads[str(parameter)] = reply_data(payload, service, parameter)
+                data = reply_data(payload, service, parameter)
+                self.payloads[str(parameter)] = data
+                self.log_measurement(parameter, data)
                 self.set_block_values(str(parameter), "OK")
                 self.show_payload()
                 self.status.set(f"Block {parameter:03d} updated.")

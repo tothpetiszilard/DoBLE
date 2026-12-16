@@ -20,6 +20,13 @@ nonprintable bytes. Select one or more measurement blocks and click **Start
 live polling**. Blocks are polled in order with one request in flight.
 Use **Add block** to enter another block number in decimal.
 
+To record measurements, click **Start CSV logging...**, choose a new or
+existing DoBLE CSV file, and start live polling. The tester appends one row per
+successful reply for a selected block, with the UTC receive timestamp, ECU
+address, decimal DID, four decoded fields, and raw payload bytes in hex.
+Logging follows the polling rate; it adds no requests. Stopping polling pauses
+logging. **Stop CSV logging** or disconnecting closes the file.
+
 With live polling stopped, **Read ECU ID** also displays the software part
 number, revision, short coding and packed workshop identifiers (WSC, importer,
 equipment) when the reply matches the VW layout. **Read HW part number** uses
