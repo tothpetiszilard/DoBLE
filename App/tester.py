@@ -9,7 +9,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
 
-from labels import load_labels
+from labels import decode_coding, load_labels
 
 
 IDENTIFICATION = (0x1A, 0x9B)
@@ -54,15 +54,15 @@ def vw_identity_details(data):
     # Verified VW short-coding layout: 12-byte part number, 4-byte revision,
     # coding length and value, then a packed 48-bit workshop identifier.
     if len(data) < 26 or data[16] != 3:
-        return "Part number, coding and WSC format not recognized; see ASCII ID."
+        return "Part number, coding and WSC format not recognized; see ASCII ID.", ""
     part = data[:12].strip()
     revision = data[12:16]
     if not (9 <= len(part) <= 12 and part.isalnum() and revision.isdigit()):
-        return "Part number, coding and WSC format not recognized; see ASCII ID."
+        return "Part number, coding and WSC format not recognized; see ASCII ID.", ""
     coding = int.from_bytes(data[17:20], "big")
     shop = int.from_bytes(data[20:26], "big")
-    return (f"SW: {part.decode('ascii')}  Rev: {revision.decode('ascii')}  Coding: {coding:07d}"
-            f"  WSC: {shop & 0x1FFFF:05d} {(shop >> 17) & 0x3FF:03d} {shop >> 27:05d}")
+    return (f"SW: {part.decode('ascii')}  Rev: {revision.decode('ascii')}"
+            f"  WSC: {shop & 0x1FFFF:05d} {(shop >> 17) & 0x3FF:03d} {shop >> 27:05d}", f"{coding:07d}")
 
 
 def hardware_part_number(data):
@@ -266,11 +266,13 @@ class Tester:
         self.last_ecu = None
         self.payloads = {}
         self.labels = {}
+        self.coding_labels = []
         self.label_profiles = {}
         self.cursor = 0
         self.status = tk.StringVar(value="Disconnected")
         self.identity = tk.StringVar(value="Not read")
         self.id_details = tk.StringVar()
+        self.coding = self.coding_ecu = ""
         self.hardware_id = tk.StringVar()
         self.ecu = tk.StringVar(value="07 - Instrument cluster")
         root.title("DoBLE Diagnostic Tester" + (" - DEMO" if demo else " - BENCH" if bench else ""))
@@ -290,7 +292,10 @@ class Tester:
         self.id_button.pack(side="left", padx=8)
         ttk.Label(frame, text="ECU ID (ASCII)").pack(anchor="w", pady=(10, 0))
         ttk.Entry(frame, textvariable=self.identity, state="readonly").pack(fill="x")
-        ttk.Label(frame, textvariable=self.id_details).pack(anchor="w")
+        identity_details = ttk.Frame(frame)
+        identity_details.pack(fill="x")
+        ttk.Label(identity_details, textvariable=self.id_details).pack(side="left")
+        self.coding_button = ttk.Button(identity_details, command=self.show_coding)
         ttk.Label(frame, textvariable=self.hardware_id).pack(anchor="w")
         diagnostics = ttk.Frame(frame)
         diagnostics.pack(fill="x", pady=(6, 0))
@@ -382,9 +387,38 @@ class Tester:
         self.identity.set("Not read")
         self.id_details.set("")
         self.hardware_id.set("")
+        self.set_coding("")
+
+    def set_coding(self, coding):
+        self.coding = coding
+        self.coding_ecu = self.ecu.get().strip() if coding else ""
+        if coding:
+            self.coding_button.configure(text=f"Coding: {coding}")
+            self.coding_button.pack(side="left", padx=8)
+        else:
+            self.coding_button.pack_forget()
+
+    def show_coding(self):
+        if not self.coding or not self.coding_ecu == self.ecu.get().strip() == self.label_ecu:
+            self.status.set("Read ECU ID for the selected ECU before decoding its coding.")
+            return
+        window = tk.Toplevel(self.root)
+        window.title(f"Short coding {self.coding} - ECU {self.last_ecu:02X}")
+        report = ScrolledText(window, width=76, height=20, padx=8, pady=8, wrap="word")
+        report.pack(fill="both", expand=True)
+        if self.coding_labels:
+            decoded = decode_coding(self.coding, self.coding_labels)
+            summary = "\n".join(decoded) or "No supported short-coding masks found in this LBL."
+            path, _, _ = self.label_profiles[self.label_ecu]
+            text = f"{path.name}\n\n{summary}\n\nLBL reference:\n" + "\n".join(self.coding_labels)
+        else:
+            text = "No short-coding definitions loaded. Use Load LBL... with the matching ECU label file."
+        report.insert("1.0", text)
+        report.configure(state="disabled")
 
     def select_profile(self):
         self.labels = {}
+        self.coding_labels = []
         self.label_status.set("No measurement labels loaded")
         ecu = self.ecu.get().strip()
         self.label_ecu = ecu
@@ -395,7 +429,7 @@ class Tester:
                     self.load_profile(path)
                     break
         elif ecu in self.label_profiles:
-            path, self.labels = self.label_profiles[ecu]
+            path, self.labels, self.coding_labels = self.label_profiles[ecu]
             self.label_status.set(path.name)
     def populate_blocks(self):
         selected = self.blocks.selection()
@@ -454,20 +488,21 @@ class Tester:
                 label.configure(text=value or "\N{EM DASH}")
 
     def choose_label(self):
-        name = filedialog.askopenfilename(parent=self.root, title="Select ECU measuring-block labels",
+        name = filedialog.askopenfilename(parent=self.root, title="Select ECU labels",
                                           filetypes=[("VCDS label files", "*.lbl *.LBL"), ("All files", "*")])
         if name and self.load_profile(Path(name)):
             self.populate_blocks()
 
     def load_profile(self, path):
         try:
-            labels = load_labels(path)
+            labels, coding = load_labels(path)
         except (OSError, UnicodeError, ValueError, csv.Error) as error:
             self.status.set(f"Could not load {path.name}: {error}")
             return False
         self.labels = labels
+        self.coding_labels = coding
         self.label_ecu = self.ecu.get().strip()
-        self.label_profiles[self.label_ecu] = (path, labels)
+        self.label_profiles[self.label_ecu] = (path, labels, coding)
         self.label_status.set(path.name)
         return True
 
@@ -568,6 +603,7 @@ class Tester:
         if self.send(*IDENTIFICATION):
             self.identity.set("Reading...")
             self.id_details.set("")
+            self.set_coding("")
 
     def read_hardware_id(self):
         if self.send(*HARDWARE_ID):
@@ -701,7 +737,9 @@ class Tester:
             elif request == IDENTIFICATION:
                 data = reply_data(payload, service, parameter)
                 self.identity.set(ascii_id(data))
-                self.id_details.set(vw_identity_details(data))
+                summary, coding = vw_identity_details(data)
+                self.id_details.set(summary)
+                self.set_coding(coding)
                 self.status.set("ECU ID received.")
             else:
                 self.payloads[str(parameter)] = reply_data(payload, service, parameter)
@@ -712,6 +750,7 @@ class Tester:
             if request == IDENTIFICATION:
                 self.identity.set("Read failed")
                 self.id_details.set("")
+                self.set_coding("")
             elif request == HARDWARE_ID:
                 self.hardware_id.set("Hardware part number unavailable")
             elif service == 0x21:

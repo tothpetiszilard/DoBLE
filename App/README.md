@@ -26,6 +26,12 @@ equipment) when the reply matches the VW layout. **Read HW part number** uses
 a separate identification request. Unsupported ECU layouts and services may
 not return these fields.
 
+Click **Coding** after reading the ECU ID to decode the current short coding
+using the selected LBL's `Cxx` records. The dialog shows the decoded values and
+the original label definitions, flags unrecognized values, and does not send
+any requests or write coding. Use **Load LBL...** if the current file has no
+coding definitions or does not match the ECU.
+
 **Read DTCs** shows the stored codes and their status bytes in hex. Save the
 results before clearing. For bench ECUs `01` and `07`, launch with `--bench` to
 enable **Clear DTCs...** and confirm the target in the prompt. Clearing can

@@ -16,7 +16,11 @@ def load_labels(path):
         text = path.read_text(encoding="cp1252")
 
     labels = {}
+    coding = []
     for row in csv.reader(text.splitlines(), skipinitialspace=True):
+        if len(row) >= 2 and re.fullmatch(r"C[0-9]{2}", row[0].strip(), re.IGNORECASE):
+            coding.append(",".join(row[1:]).strip())
+            continue
         if len(row) < 3 or not re.fullmatch(r"[0-9]{1,3}", row[0].strip()):
             continue
         number = int(row[0])
@@ -32,6 +36,54 @@ def load_labels(path):
             notes = ", ".join(part.strip() for part in row[4:] if part.strip())
             if name:
                 labels.setdefault(number, BlockLabel()).fields[int(slot)] = (name, notes)
-    if not any(block.fields for block in labels.values()):
-        raise ValueError("No measuring-block field labels found. Select a measuring-block .lbl file, not a redirect list.")
-    return labels
+    if not coding and not any(block.fields for block in labels.values()):
+        raise ValueError("No measuring-block or short-coding labels found. Select a .lbl file, not a redirect list.")
+    return labels, coding
+
+
+def decode_coding(coding, lines):
+    results = []
+    mask = ""
+    options = []
+    for line in [*lines, ""]:
+        header = re.fullmatch(r"([x?]*\?[x?]*)\s*:\s*(.+)", line, re.IGNORECASE)
+        if header or not line:
+            if mask:
+                # Short masks describe the rightmost digits of the padded coding.
+                digits = "".join(digit for digit, marker in zip(coding[-len(mask):], mask)
+                                 if marker == "?") if len(mask) <= len(coding) else ""
+                if digits:
+                    value = int(digits)
+                    results.append(f"{name}: {digits} - {_coding_options(value, options)}")
+            mask = ""
+            if header:
+                mask, name = header.groups()
+                options = []
+        elif mask:
+            for entry in re.split(r"\s+/\s+(?=\+?[0-9]+\s*[=-])", line):
+                option = re.fullmatch(r"(\+?)([0-9]+)\s*[=-]\s*(.+)", entry)
+                if option:
+                    add, value, description = option.groups()
+                    options.append((bool(add), int(value), description))
+    return results
+
+
+def _coding_options(value, options):
+    choices = {number: text for add, number, text in options if not add}
+    flags = {number: text for add, number, text in options if add and number}
+    if value in choices:
+        return choices[value]
+    if choices and len(flags) == 1:
+        offset, text = next(iter(flags.items()))
+        if value - offset in choices:
+            return f"{choices[value - offset]}; {text}"
+    if not choices and flags and all(bit & (bit - 1) == 0 for bit in flags):
+        enabled = []
+        for bit, text in flags.items():
+            if value & bit:
+                enabled.append(text)
+                value &= ~bit
+        if value:
+            enabled.append(f"Unrecognized remainder: +{value}")
+        return "; ".join(enabled) or "No listed options set"
+    return "Not defined in this LBL"

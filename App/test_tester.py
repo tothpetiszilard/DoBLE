@@ -4,7 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from labels import load_labels
+from labels import decode_coding, load_labels
 
 from tester import (
     CLEAR_DTCS, READ_DTCS, Tester, ascii_id, block_fields, decode_field, dtc_records,
@@ -20,12 +20,37 @@ class LabelTests(unittest.TestCase):
                 b"; sample\r\n003,0,Temperatures\r\n003,1,Coolant,Sensor,Expected 90 \xb0C\r\n"
                 b"A003,2,Adaptation\r\nB003,2,Basic Settings\r\n003,4,\"Fan, secondary\"\r\n"
             )
-            labels = load_labels(path)
+            labels, coding = load_labels(path)
+        self.assertEqual(coding, [])
         self.assertEqual(labels[3].title, "Temperatures")
         self.assertEqual(labels[3].fields, {
             1: ("Coolant Sensor", "Expected 90 \N{DEGREE SIGN}C"),
             4: ("Fan, secondary", ""),
         })
+
+
+    def test_decodes_coding_only_profile_without_guessing_unknown_flags(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "cluster.lbl"
+            path.write_text(
+                "C00,Cluster Coding\n"
+                "C01,??xxx: Equipment\nC02,+04 = Manual Transmission\n"
+                "C02,+32 = AFS\n"
+                "C03,xx?xx: Country\nC04,0 = Germany / 1 = Rest of World\n"
+                "C05,xxx?x: Seat Belt Warning\nC06,0 - No Seat Belt Warning\n"
+                "C07,xxxxxx?: Illumination\n"
+                "C08,0 = Needles Off / 3 = Needles and Scales On\n"
+                "C09,+5 = Washer Fluid Warning\n",
+                encoding="utf-8",
+            )
+            labels, coding = load_labels(path)
+        self.assertEqual(labels, {})
+        self.assertEqual(decode_coding("0261108", coding), [
+            "Equipment: 61 - Manual Transmission; AFS; Unrecognized remainder: +25",
+            "Country: 1 - Rest of World",
+            "Seat Belt Warning: 0 - No Seat Belt Warning",
+            "Illumination: 8 - Needles and Scales On; Washer Fluid Warning",
+        ])
 
 
 class ReplyTests(unittest.TestCase):
@@ -42,9 +67,9 @@ class ReplyTests(unittest.TestCase):
         sw = b"03G906021JH 2075" + bytes.fromhex("03 00 00 AC 08 79 71 BD 38 DD") + b"R4 2,0L EDC G000SG  "
         self.assertEqual(
             vw_identity_details(sw),
-            "SW: 03G906021JH  Rev: 2075  Coding: 0000172  WSC: 80093 222 69422",
+            ("SW: 03G906021JH  Rev: 2075  WSC: 80093 222 69422", "0000172"),
         )
-        self.assertIn("not recognized", vw_identity_details(sw[:25]))
+        self.assertEqual(vw_identity_details(sw[:25])[1], "")
         hw = bytes.fromhex("5A 91 0E") + b"03G906021AB  \xFF"
         self.assertEqual(hardware_part_number(reply_data(hw, 0x1A, 0x91)), "03G906021AB")
         with self.assertRaisesRegex(ValueError, "length"):
