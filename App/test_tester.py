@@ -2,10 +2,14 @@ import tkinter as tk
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from labels import load_labels
 
-from tester import Tester, ascii_id, block_fields, decode_field, reply_data
+from tester import (
+    CLEAR_DTCS, READ_DTCS, Tester, ascii_id, block_fields, decode_field, dtc_records,
+    hardware_part_number, positive_data, reply_data, vw_identity_details,
+)
 
 
 class LabelTests(unittest.TestCase):
@@ -33,6 +37,32 @@ class ReplyTests(unittest.TestCase):
             reply_data(bytes.fromhex("61 02 00"), 0x21, 1)
         with self.assertRaisesRegex(ValueError, "0x31"):
             reply_data(bytes.fromhex("7F 21 31"), 0x21, 1)
+
+    def test_engine_capture_identification(self):
+        sw = b"03G906021JH 2075" + bytes.fromhex("03 00 00 AC 08 79 71 BD 38 DD") + b"R4 2,0L EDC G000SG  "
+        self.assertEqual(
+            vw_identity_details(sw),
+            "SW: 03G906021JH  Rev: 2075  Coding: 0000172  WSC: 80093 222 69422",
+        )
+        self.assertIn("not recognized", vw_identity_details(sw[:25]))
+        hw = bytes.fromhex("5A 91 0E") + b"03G906021AB  \xFF"
+        self.assertEqual(hardware_part_number(reply_data(hw, 0x1A, 0x91)), "03G906021AB")
+        with self.assertRaisesRegex(ValueError, "length"):
+            hardware_part_number(reply_data(hw[:-1], 0x1A, 0x91))
+
+    def test_cluster_hardware_id_with_additional_fields(self):
+        data = bytes.fromhex("0E3850303932303933324720202004202020055644442DFF")
+        self.assertEqual(hardware_part_number(data), "8P0920932G")
+        with self.assertRaisesRegex(ValueError, "length"):
+            hardware_part_number(data[:-2] + b"\xff")
+
+    def test_dtc_report_rejects_truncated_and_negative_responses(self):
+        self.assertEqual(dtc_records(positive_data(bytes.fromhex("58 01 AB CD 20"), 0x18)), [(0xABCD, 0x20)])
+        self.assertEqual(dtc_records(positive_data(bytes.fromhex("58 00"), 0x18)), [])
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            dtc_records(positive_data(bytes.fromhex("58 02 AB CD 20"), 0x18))
+        with self.assertRaisesRegex(ValueError, "0x11"):
+            positive_data(bytes.fromhex("7F 18 11"), 0x18)
 
     def test_known_measurements_and_unknown_type(self):
         fields = block_fields(bytes.fromhex("01 32 50 05 0A B9 07 14 C8 FF 01 02"))
@@ -68,6 +98,60 @@ class ReplyTests(unittest.TestCase):
 
 
 class DemoGUI(unittest.TestCase):
+    def test_dtc_clear_requires_confirmation_and_readback(self):
+        try:
+            root = tk.Tk()
+        except tk.TclError as error:
+            self.skipTest(f"No Tk display: {error}")
+        root.withdraw()
+        tester = Tester(root, demo=True, bench=True)
+        self.addCleanup(tester.exit)
+        tester.toggle_connection()
+        tester.read_events()
+        with patch("tester.messagebox.askyesno", return_value=False):
+            tester.clear_dtcs()
+        self.assertIsNone(tester.pending)
+        with patch.object(tester, "show_dtcs") as report:
+            self.assertTrue(tester.send(*READ_DTCS))
+            tester.read_events()
+            report.assert_called_once_with([(0x0425, 0x20)])
+            report.reset_mock()
+            with patch("tester.messagebox.askyesno", return_value=True):
+                tester.clear_dtcs()
+            self.assertEqual(tester.pending, CLEAR_DTCS)
+            tester.read_events()
+            self.assertIn("Clear acknowledged. ECU 07 reported 0 DTC(s)", tester.status.get())
+            report.assert_called_once_with([])
+
+    def test_cluster_clear_replays_live_faults_and_checks_acknowledgment(self):
+        try:
+            root = tk.Tk()
+        except tk.TclError as error:
+            self.skipTest(f"No Tk display: {error}")
+        root.withdraw()
+        tester = Tester(root, demo=True, bench=True)
+        self.addCleanup(tester.exit)
+        tester.toggle_connection()
+        tester.read_events()
+        with patch.object(tester.bridge, "send") as send, patch.object(tester, "show_dtcs") as report:
+            tester.send(*READ_DTCS)
+            send.assert_called_once_with(7, 0x18, 2, 0xFF, 0)
+            tester.finish_read("OK", "580705136402326A030B6A00036E01B66A03036A017D2E")
+            self.assertEqual(len(report.call_args.args[0]), 7)
+            report.reset_mock()
+            with patch("tester.messagebox.askyesno", return_value=True):
+                tester.clear_dtcs()
+                send.assert_called_with(7, 0x14, 0xFF, 0)
+                tester.finish_read("OK", "540000")
+                self.assertIn("Clear not confirmed", tester.status.get())
+                self.assertIsNone(tester.pending)
+                tester.clear_dtcs()
+            tester.finish_read("OK", "54FF00")
+            send.assert_called_with(7, 0x18, 2, 0xFF, 0)
+            tester.finish_read("OK", "580205136400036E")
+            report.assert_called_once_with([(0x0513, 0x64), (0x0003, 0x6E)])
+            self.assertIn("Clear acknowledged. ECU 07 reported 2 DTC(s)", tester.status.get())
+
     def test_reads_identity_and_cycles_selected_blocks(self):
         try:
             root = tk.Tk()

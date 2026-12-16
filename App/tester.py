@@ -6,12 +6,16 @@ import sys
 import threading
 import tkinter as tk
 from pathlib import Path
-from tkinter import filedialog, ttk
+from tkinter import filedialog, messagebox, ttk
+from tkinter.scrolledtext import ScrolledText
 
 from labels import load_labels
 
 
 IDENTIFICATION = (0x1A, 0x9B)
+HARDWARE_ID = (0x1A, 0x91)
+READ_DTCS = (0x18, 0x02, 0xFF, 0x00)
+CLEAR_DTCS = (0x14, 0xFF, 0x00)
 CLUSTER_LABEL = "8P0-920-xxx-17-MY7.lbl"
 ECUS = {
     "01 - Engine": (0x01, (1, 7, 29, 62, 67, 74)),
@@ -27,16 +31,61 @@ STATUSES = {
 }
 
 
-def reply_data(payload, service, parameter):
+def positive_data(payload, service):
     if len(payload) >= 3 and payload[:2] == bytes((0x7F, service)):
         raise ValueError(f"ECU negative response: NRC 0x{payload[2]:02X}")
-    if len(payload) < 3 or payload[:2] != bytes((service + 0x40, parameter)):
+    if payload[:1] != bytes((service + 0x40,)):
         raise ValueError("Unexpected ECU reply")
-    return payload[2:]
+    return payload[1:]
+
+
+def reply_data(payload, service, parameter):
+    data = positive_data(payload, service)
+    if len(data) < 2 or data[0] != parameter:
+        raise ValueError("Unexpected ECU reply")
+    return data[1:]
 
 
 def ascii_id(data):
     return "".join(chr(byte) if 32 <= byte <= 126 else "." for byte in data.rstrip(b"\0 "))
+
+
+def vw_identity_details(data):
+    # Verified VW short-coding layout: 12-byte part number, 4-byte revision,
+    # coding length and value, then a packed 48-bit workshop identifier.
+    if len(data) < 26 or data[16] != 3:
+        return "Part number, coding and WSC format not recognized; see ASCII ID."
+    part = data[:12].strip()
+    revision = data[12:16]
+    if not (9 <= len(part) <= 12 and part.isalnum() and revision.isdigit()):
+        return "Part number, coding and WSC format not recognized; see ASCII ID."
+    coding = int.from_bytes(data[17:20], "big")
+    shop = int.from_bytes(data[20:26], "big")
+    return (f"SW: {part.decode('ascii')}  Rev: {revision.decode('ascii')}  Coding: {coding:07d}"
+            f"  WSC: {shop & 0x1FFFF:05d} {(shop >> 17) & 0x3FF:03d} {shop >> 27:05d}")
+
+
+def hardware_part_number(data):
+    # Each length includes its own byte. The cluster adds fields before the terminator.
+    if not data or data[-1] != 0xFF:
+        raise ValueError("Unexpected hardware identification length")
+    offset = 0
+    while offset < len(data) - 1:
+        size = data[offset]
+        if size < 1 or offset + size > len(data) - 1:
+            raise ValueError("Unexpected hardware identification length")
+        offset += size
+    part = data[1:data[0]].rstrip(b"\0 ")
+    if not part or not all(32 <= byte <= 126 for byte in part):
+        raise ValueError("Unrecognized hardware part number")
+    return part.decode("ascii")
+
+
+def dtc_records(data):
+    if not data or len(data) != 1 + 3 * data[0]:
+        raise ValueError("Unexpected or incomplete DTC list")
+    return [(int.from_bytes(data[i:i + 2], "big"), data[i + 2])
+            for i in range(1, len(data), 3)]
 
 
 NUMERIC_FORMATS = {
@@ -146,11 +195,12 @@ def block_fields(data):
 
 
 class MacBridge:
-    def __init__(self):
+    def __init__(self, bench):
         executable = Path(__file__).resolve().parent / "build" / "doble-ble-bridge"
         self.events = queue.SimpleQueue()
         self.process = subprocess.Popen(
-            [str(executable)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            [str(executable)] + (["--bench"] if bench else []),
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", bufsize=1,
         )
         threading.Thread(target=self._read, daemon=True).start()
@@ -161,8 +211,8 @@ class MacBridge:
         self.process.stdout.close()
         self.events.put(f"CLOSED BLE helper exited ({self.process.wait()}).")
 
-    def send(self, ecu, service, parameter):
-        self.process.stdin.write(f"{ecu:02X} {service:02X} {parameter:02X}\n")
+    def send(self, ecu, *request):
+        self.process.stdin.write(bytes((ecu, *request)).hex(" ") + "\n")
         self.process.stdin.flush()
 
     def close(self):
@@ -181,24 +231,36 @@ class DemoBridge:
         self.events = queue.SimpleQueue()
         self.events.put("READY")
         self.tick = 0
+        self.cleared = set()
 
-    def send(self, ecu, service, parameter):
+    def send(self, ecu, *request):
         self.tick += 1
-        if (service, parameter) == IDENTIFICATION:
-            data = f"DEMO ECU {ecu:02X}".encode("ascii")
+        if request == READ_DTCS:
+            response = "58 00" if ecu in self.cleared else "58 01 04 25 20"
+        elif request == CLEAR_DTCS:
+            self.cleared.add(ecu)
+            response = "54 FF 00"
+        elif request == HARDWARE_ID:
+            response = "5A 91 08 44 45 4D 4F 2D 48 57 FF"
         else:
-            data = bytes((1, 50, 80 + self.tick % 8, 5, 10, 185, 7, 20, 200, 19, 50, 90))
-        self.events.put("OK " + (bytes((service + 0x40, parameter)) + data).hex())
+            service, parameter = request
+            if request == IDENTIFICATION:
+                data = f"DEMO ECU {ecu:02X}".encode("ascii")
+            else:
+                data = bytes((1, 50, 80 + self.tick % 8, 5, 10, 185, 7, 20, 200, 19, 50, 90))
+            response = (bytes((service + 0x40, parameter)) + data).hex()
+        self.events.put("OK " + response)
 
     def close(self):
         pass
 
 
 class Tester:
-    def __init__(self, root, demo):
-        self.root, self.demo = root, demo
+    def __init__(self, root, demo, bench=False):
+        self.root, self.demo, self.bench = root, demo, bench
         self.bridge = None
         self.ready = self.polling = False
+        self.verifying_clear = False
         self.pending = None
         self.poll_timer = None
         self.last_ecu = None
@@ -208,8 +270,10 @@ class Tester:
         self.cursor = 0
         self.status = tk.StringVar(value="Disconnected")
         self.identity = tk.StringVar(value="Not read")
+        self.id_details = tk.StringVar()
+        self.hardware_id = tk.StringVar()
         self.ecu = tk.StringVar(value="07 - Instrument cluster")
-        root.title("DoBLE Diagnostic Tester" + (" - DEMO" if demo else ""))
+        root.title("DoBLE Diagnostic Tester" + (" - DEMO" if demo else " - BENCH" if bench else ""))
         root.minsize(820, 500)
         frame = ttk.Frame(root, padding=12)
         frame.pack(fill="both", expand=True)
@@ -226,6 +290,17 @@ class Tester:
         self.id_button.pack(side="left", padx=8)
         ttk.Label(frame, text="ECU ID (ASCII)").pack(anchor="w", pady=(10, 0))
         ttk.Entry(frame, textvariable=self.identity, state="readonly").pack(fill="x")
+        ttk.Label(frame, textvariable=self.id_details).pack(anchor="w")
+        ttk.Label(frame, textvariable=self.hardware_id).pack(anchor="w")
+        diagnostics = ttk.Frame(frame)
+        diagnostics.pack(fill="x", pady=(6, 0))
+        self.hw_button = ttk.Button(diagnostics, text="Read HW part number", command=self.read_hardware_id)
+        self.hw_button.pack(side="left")
+        self.dtc_button = ttk.Button(diagnostics, text="Read DTCs", command=lambda: self.send(*READ_DTCS))
+        self.dtc_button.pack(side="left", padx=6)
+        if bench:
+            self.clear_button = ttk.Button(diagnostics, text="Clear DTCs...", command=self.clear_dtcs)
+            self.clear_button.pack(side="left")
         label_bar = ttk.Frame(frame)
         label_bar.pack(fill="x", pady=(8, 0))
         self.label_button = ttk.Button(label_bar, text="Load LBL...", command=self.choose_label)
@@ -296,12 +371,17 @@ class Tester:
         root.after(40, self.read_events)
 
     def reset_blocks(self, _event=None):
-        self.identity.set("Not read")
+        self.reset_identity()
         self.last_ecu = None
         self.payloads.clear()
         self.blocks.delete(*self.blocks.get_children())
         self.select_profile()
         self.populate_blocks()
+
+    def reset_identity(self):
+        self.identity.set("Not read")
+        self.id_details.set("")
+        self.hardware_id.set("")
 
     def select_profile(self):
         self.labels = {}
@@ -441,7 +521,10 @@ class Tester:
         idle = self.pending is None and not self.polling
         self.ecu_box.configure(state="normal" if idle else "disabled")
         self.label_button.configure(state="normal" if idle else "disabled")
-        self.id_button.configure(state="normal" if self.ready and idle else "disabled")
+        for button in (self.id_button, self.hw_button, self.dtc_button):
+            button.configure(state="normal" if self.ready and idle else "disabled")
+        if self.bench:
+            self.clear_button.configure(state="normal" if self.ready and idle else "disabled")
         self.poll_button.configure(text="Stop live polling" if self.polling else "Start live polling",
                                    state="normal" if self.ready and (idle or self.polling) else "disabled")
 
@@ -453,7 +536,7 @@ class Tester:
             self.status.set("Live BLE is macOS-only. Relaunch with --demo on this platform.")
             return
         try:
-            self.bridge = DemoBridge() if self.demo else MacBridge()
+            self.bridge = DemoBridge() if self.demo else MacBridge(self.bench)
         except FileNotFoundError:
             self.status.set("BLE helper missing. Run: sh App/macos/build.sh")
         except OSError as error:
@@ -464,11 +547,16 @@ class Tester:
 
     def disconnect(self, message):
         self.cancel_poll_timer()
+        if self.verifying_clear:
+            message = f"Clear acknowledged; readback failed: {message}"
+        elif self.pending == CLEAR_DTCS:
+            message = f"Clear not confirmed: {message}"
+        self.verifying_clear = False
         if self.bridge:
             self.bridge.close()
         self.bridge = self.pending = None
         self.ready = self.polling = False
-        self.identity.set("Not read")
+        self.reset_identity()
         self.payloads.clear()
         self.show_payload()
         for iid in self.blocks.get_children():
@@ -479,8 +567,29 @@ class Tester:
     def read_id(self):
         if self.send(*IDENTIFICATION):
             self.identity.set("Reading...")
+            self.id_details.set("")
 
-    def send(self, service, parameter):
+    def read_hardware_id(self):
+        if self.send(*HARDWARE_ID):
+            self.hardware_id.set("Reading hardware part number...")
+
+    def clear_dtcs(self):
+        if not self.bench or self.ecu.get().strip() not in ("01", "07", *ECUS):
+            self.status.set("DTC clearing is only available for bench ECU 01 or 07.")
+            return
+        if messagebox.askyesno(
+            "Clear DTCs",
+            f"Clear fault history and associated records on ECU {self.ecu.get().strip()}?\n"
+            "Save the current faults first if you need them.",
+            default=messagebox.NO,
+            parent=self.root,
+        ):
+            self.send(*CLEAR_DTCS)
+
+    def send(self, service, *parameters):
+        if not self.ready or self.pending is not None:
+            self.status.set("The tester is not ready for a new request.")
+            return False
         text = self.ecu.get().strip()
         try:
             ecu = ECUS[text][0] if text in ECUS else int(text, 16)
@@ -490,12 +599,12 @@ class Tester:
             self.status.set("Enter an ECU address in hexadecimal (00-FF).")
             return False
         try:
-            self.bridge.send(ecu, service, parameter)
+            self.bridge.send(ecu, service, *parameters)
         except OSError as error:
             self.disconnect(f"BLE send failed: {error}")
             return False
         if self.last_ecu != ecu or self.label_ecu != text:
-            self.identity.set("Not read")
+            self.reset_identity()
             self.payloads.clear()
             if self.label_ecu != text:
                 self.select_profile()
@@ -504,8 +613,15 @@ class Tester:
                 self.set_block_values(iid)
             self.show_payload()
             self.last_ecu = ecu
-        self.pending = (service, parameter)
-        self.status.set("Reading ECU ID..." if service == 0x1A else f"Reading block {parameter:03d}...")
+        self.pending = (service, *parameters)
+        if service == 0x21:
+            self.status.set(f"Reading block {parameters[0]:03d}...")
+        else:
+            self.status.set({
+                0x1A: "Reading ECU identification...",
+                0x18: "Reading DTCs...",
+                0x14: "Clearing DTCs...",
+            }[service])
         self.update_controls()
         return True
 
@@ -559,30 +675,66 @@ class Tester:
         self.root.after(40, self.read_events)
 
     def finish_read(self, kind, value):
-        service, parameter = self.pending
+        request = self.pending
+        service, parameter, *_ = request
         self.pending = None
+        verifying = self.verifying_clear
+        self.verifying_clear = False
         try:
             if kind == "STATUS":
                 raise ValueError(STATUSES.get(int(value), f"KW36 status {value}"))
-            data = reply_data(bytes.fromhex(value), service, parameter)
-        except ValueError as error:
-            if service == 0x1A:
-                self.identity.set("Read failed")
+            payload = bytes.fromhex(value)
+            if request == CLEAR_DTCS:
+                if positive_data(payload, service) != bytes(request[1:]):
+                    raise ValueError("Unexpected clear acknowledgment")
+                self.verifying_clear = True
+                if self.send(*READ_DTCS):
+                    self.status.set("Clear acknowledged; reading DTCs again...")
+            elif request == READ_DTCS:
+                records = dtc_records(positive_data(payload, service))
+                self.show_dtcs(records)
+                prefix = "Clear acknowledged. " if verifying else ""
+                self.status.set(f"{prefix}ECU {self.last_ecu:02X} reported {len(records)} DTC(s).")
+            elif request == HARDWARE_ID:
+                self.hardware_id.set("HW: " + hardware_part_number(reply_data(payload, service, parameter)))
+                self.status.set("Hardware part number received.")
+            elif request == IDENTIFICATION:
+                data = reply_data(payload, service, parameter)
+                self.identity.set(ascii_id(data))
+                self.id_details.set(vw_identity_details(data))
+                self.status.set("ECU ID received.")
             else:
+                self.payloads[str(parameter)] = reply_data(payload, service, parameter)
+                self.set_block_values(str(parameter), "OK")
+                self.show_payload()
+                self.status.set(f"Block {parameter:03d} updated.")
+        except ValueError as error:
+            if request == IDENTIFICATION:
+                self.identity.set("Read failed")
+                self.id_details.set("")
+            elif request == HARDWARE_ID:
+                self.hardware_id.set("Hardware part number unavailable")
+            elif service == 0x21:
                 self.payloads.pop(str(parameter), None)
                 self.set_block_values(str(parameter), str(error))
                 self.show_payload()
-            self.status.set(str(error))
-        else:
-            if service == 0x1A:
-                self.identity.set(ascii_id(data))
+            if verifying:
+                self.status.set(f"Clear acknowledged; readback failed: {error}")
+            elif request == CLEAR_DTCS:
+                self.status.set(f"Clear not confirmed: {error}")
             else:
-                self.payloads[str(parameter)] = data
-                self.set_block_values(str(parameter), "OK")
-                self.show_payload()
-            self.status.set("ECU ID received." if service == 0x1A else f"Block {parameter:03d} updated.")
+                self.status.set(str(error))
         if self.polling:
             self.poll_timer = self.root.after(350, self.poll_next)
+
+    def show_dtcs(self, records):
+        window = tk.Toplevel(self.root)
+        window.title(f"DTCs - ECU {self.last_ecu:02X}")
+        report = ScrolledText(window, width=40, height=8, padx=8, pady=8)
+        report.pack(fill="both", expand=True)
+        text = "\n".join(f"Code 0x{code:04X}   Status 0x{status:02X}" for code, status in records)
+        report.insert("1.0", text if records else "No DTCs reported.")
+        report.configure(state="disabled")
 
     def exit(self):
         self.disconnect("Disconnected")
@@ -590,9 +742,10 @@ class Tester:
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="DoBLE read-only diagnostic tester")
+    parser = argparse.ArgumentParser(description="DoBLE diagnostic tester")
     parser.add_argument("--demo", action="store_true", help="use simulated ECU replies instead of BLE")
+    parser.add_argument("--bench", action="store_true", help="enable confirmed DTC clearing on bench ECUs")
     args = parser.parse_args()
     root = tk.Tk()
-    Tester(root, args.demo)
+    Tester(root, args.demo, args.bench)
     root.mainloop()

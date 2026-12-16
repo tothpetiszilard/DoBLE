@@ -20,6 +20,24 @@ nonprintable bytes. Select one or more measurement blocks and click **Start
 live polling**. Blocks are polled in order with one request in flight.
 Use **Add block** to enter another block number in decimal.
 
+With live polling stopped, **Read ECU ID** also displays the software part
+number, revision, short coding and packed workshop identifiers (WSC, importer,
+equipment) when the reply matches the VW layout. **Read HW part number** uses
+a separate identification request. Unsupported ECU layouts and services may
+not return these fields.
+
+**Read DTCs** shows the stored codes and their status bytes in hex. Save the
+results before clearing. For bench ECUs `01` and `07`, launch with `--bench` to
+enable **Clear DTCs...** and confirm the target in the prompt. Clearing can
+erase fault history and associated records. After a matching acknowledgment,
+the tester automatically reads the faults again. Active faults may still be
+reported. A failed readback does not mean there are no faults. Only a complete
+response received through the bridge is presented as a DTC list.
+Read, clear and readback were verified on cluster `07` (`8P0920932G`, `0090`).
+Engine `01` has not been tested live. The service bytes are for VW KWP2000 over
+TP2.0, not the K-line protocol used by [KLineKWP1281Lib](https://github.com/domnulvlad/KLineKWP1281Lib/).
+Coding writes and flash/ROM/EEPROM access are not implemented.
+
 The Engine (`01`) and Instrument Cluster (`07`) presets and suggested
 blocks are based on the 8P bench setup. Other ECUs may not support all
 blocks. The tester decodes KWP measurement fields, including numeric values,
@@ -46,7 +64,8 @@ python3 -m unittest discover -s App
 
 The macOS helper owns the BLE handshake, L2CAP framing, and timeouts. Its
 line-oriented standard I/O interface reports `READY`, then accepts an ECU
-address, service, and parameter as space-separated hex bytes. It supports
-only ECU identification (`1A 9B`) and local-identifier reads (`21 xx`).
+address followed by the request bytes in space-separated hex. It supports
+identification (`1A 9B`, `1A 91`), local-identifier reads (`21 xx`), DTC
+reading (`18 02 FF 00`), and bench-only clearing (`14 FF 00`, reply `54 FF 00`).
 Replies are `OK <hex KWP reply>` or `STATUS <decimal KW36 status>`; a
 transport or protocol error emits `ERR <message>` and exits.

@@ -43,17 +43,26 @@ private final class BLEBridge: NSObject, CBCentralManagerDelegate, CBPeripheralD
     }
 
     private func request(_ line: String) {
-        let fields = line.split(separator: " ")
-        guard fields.count == 3, let ecu = UInt8(fields[0], radix: 16),
-              let service = UInt8(fields[1], radix: 16), let parameter = UInt8(fields[2], radix: 16),
-              service == 0x21 || (service == 0x1A && parameter == 0x9B) else {
-            fail("Expected an ECU address and a supported read request.")
+        let fields = line.split(separator: " ").map { UInt8($0, radix: 16) }
+        let bytes = fields.compactMap { $0 }
+        guard bytes.count == fields.count, (3...5).contains(bytes.count) else {
+            fail("Expected an ECU address followed by a supported diagnostic request.")
+        }
+        let ecu = bytes[0]
+        let request = Array(bytes.dropFirst())
+        let service = request[0]
+        let benchClear = CommandLine.arguments.dropFirst().contains("--bench")
+            && (ecu == 0x01 || ecu == 0x07) && request == [0x14, 0xFF, 0x00]
+        guard (service == 0x21 && request.count == 2) ||
+              request == [0x1A, 0x9B] || request == [0x1A, 0x91] ||
+              request == [0x18, 0x02, 0xFF, 0x00] || benchClear else {
+            fail("Unsupported diagnostic request. DTC clearing requires bench mode and ECU 01 or 07.")
         }
         guard ready, pending == nil, output.isEmpty, let channel else {
             fail("The BLE link is not ready for a new request.")
         }
         pending = (ecu, service)
-        output = Data([0x44, 0x42, 0x4C, 0x45, 3, 1, ecu, 2, service, parameter])
+        output = Data([0x44, 0x42, 0x4C, 0x45, 3, 1, ecu, UInt8(request.count)] + request)
         armTimeout(35, "Timed out waiting for the diagnostic reply.")
         write(to: channel.outputStream)
     }
