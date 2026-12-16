@@ -1,9 +1,9 @@
 # DoBLE Diagnostic Tester
 
 The Tkinter GUI runs on macOS, Windows, and Linux with Python 3 and Tk installed.
-Live BLE currently uses macOS CoreBluetooth; no firmware change is needed if
-the KW36 already supports DoBLE KWP diagnostics. The original Mac tester remains
-available. Quit it before connecting with this tester.
+Live BLE uses macOS CoreBluetooth or Linux BlueZ with Bleak; no firmware change
+is needed if the KW36 already supports DoBLE KWP diagnostics. The original Mac
+tester remains available. Quit it before connecting with this tester.
 
 From the repository root, build and run on macOS with the Xcode command line
 tools installed:
@@ -19,6 +19,18 @@ then click **Read ECU ID**. The app shows printable ASCII and uses a dot for
 nonprintable bytes. Select one or more measurement blocks and click **Start
 live polling**. Blocks are polled in order with one request in flight.
 Use **Add block** to enter another block number in decimal.
+
+On Linux, install Bleak in the same Python environment used to launch the GUI.
+For example, from the repository root:
+
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install bleak
+python App/tester.py
+```
+
+The BlueZ service and a powered-on Bluetooth adapter must also be available.
 
 To record measurements, click **Start CSV logging...**, choose a new or
 existing DoBLE CSV file, and start live polling. The tester appends one row per
@@ -93,7 +105,7 @@ python3 App/tester.py --demo
 python3 -m unittest discover -s App
 ```
 
-The macOS helper owns the BLE handshake, L2CAP framing, and timeouts. Its
+The platform helpers own the BLE handshake, L2CAP framing, and timeouts. Their
 line-oriented standard I/O interface reports `READY`, then accepts an ECU
 address followed by the request bytes in space-separated hex. It supports
 identification (`1A 9B`, `1A 91`, plus `1A 9A` on `1F`), local-identifier reads (`21 xx`), DTC

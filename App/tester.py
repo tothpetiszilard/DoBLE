@@ -223,12 +223,11 @@ def block_fields(data):
     return tuple(fields + [""] * (4 - len(fields)))
 
 
-class MacBridge:
-    def __init__(self, bench):
-        executable = Path(__file__).resolve().parent / "build" / "doble-ble-bridge"
+class ProcessBridge:
+    def __init__(self, command, bench):
         self.events = queue.SimpleQueue()
         self.process = subprocess.Popen(
-            [str(executable)] + (["--bench"] if bench else []),
+            command + (["--bench"] if bench else []),
             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", bufsize=1,
         )
@@ -253,6 +252,16 @@ class MacBridge:
             self.process.stdin.close()
         except BrokenPipeError:
             pass
+
+
+class MacBridge(ProcessBridge):
+    def __init__(self, bench):
+        super().__init__([str(APP_DIR / "build" / "doble-ble-bridge")], bench)
+
+
+class LinuxBridge(ProcessBridge):
+    def __init__(self, bench):
+        super().__init__([sys.executable, str(APP_DIR / "linux" / "ble_bridge.py")], bench)
 
 
 class DemoBridge:
@@ -690,11 +699,12 @@ class Tester:
         if self.bridge:
             self.disconnect("Disconnected")
             return
-        if not self.demo and sys.platform != "darwin":
-            self.status.set("Live BLE is macOS-only. Relaunch with --demo on this platform.")
+        if not self.demo and sys.platform not in ("darwin", "linux"):
+            self.status.set("Live BLE is supported on macOS and Linux. Relaunch with --demo on this platform.")
             return
         try:
-            self.bridge = DemoBridge() if self.demo else MacBridge(self.bench)
+            self.bridge = (DemoBridge() if self.demo else
+                           (MacBridge(self.bench) if sys.platform == "darwin" else LinuxBridge(self.bench)))
         except FileNotFoundError:
             self.status.set("BLE helper missing. Run: sh App/macos/build.sh")
         except OSError as error:
