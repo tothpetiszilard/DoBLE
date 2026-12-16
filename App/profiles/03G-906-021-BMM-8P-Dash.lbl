@@ -10,6 +10,12 @@
 001,3,Injection duration
 001,4,Coolant temperature
 
+004,0,Injection start and duration
+004,1,Engine speed
+004,2,Injection start
+004,3,Injection duration
+004,4,Torsion value
+
 007,0,Fuel and air temperatures
 007,1,Fuel temperature
 007,3,Intake air temperature
