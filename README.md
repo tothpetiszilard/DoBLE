@@ -2,7 +2,7 @@
 Diagnostics over BLE
 
 For ECU identification and live measurement blocks, see the
-[portable diagnostic tester](DiagnosticTester/README.md).
+[portable diagnostic tester](App/README.md).
 
 ## Build a flashable KW36 image
 

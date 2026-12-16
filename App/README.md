@@ -9,8 +9,8 @@ From the repository root, build and run on macOS with the Xcode command line
 tools installed:
 
 ```sh
-sh DiagnosticTester/macos/build.sh
-python3 DiagnosticTester/tester.py
+sh App/macos/build.sh
+python3 App/tester.py
 ```
 
 Allow Bluetooth access if prompted. The helper connects to the first
@@ -23,15 +23,23 @@ Use **Add block** to enter another block number in decimal.
 The Engine (`01`) and Instrument Cluster (`07`) presets and suggested
 blocks are based on the 8P bench setup. Other ECUs may not support all
 blocks. The tester decodes common RPM, temperature, speed, and fuel volume
-fields; unknown encodings are shown as hex without guessing at units. The table
-shows the first four fields even when the ECU sends more. Select a row to see
-and copy its complete raw payload below the table.
+fields; unknown encodings are shown as hex without guessing at units. Selected
+blocks appear as live rows with four readings and their labels. The focused
+block's complete raw payload is available below the live display.
+
+The instrument-cluster preset loads `8P0-920-xxx-17-MY7.lbl` from the repository
+root or `LBL/` when present. For another ECU or model year, click **Load LBL...**
+and select the matching measuring-block label file. Its groups become selectable
+blocks, and the details pane pairs field names and notes with live values. LBL
+files describe the fields; the ECU's payload still determines numeric
+conversion. Adaptation, coding, and redirect-only files are not used to send
+diagnostic commands. Supply your own label files; the app does not bundle them.
 
 Demo mode works on any supported platform without Bluetooth:
 
 ```sh
-python3 DiagnosticTester/tester.py --demo
-python3 -m unittest discover -s DiagnosticTester
+python3 App/tester.py --demo
+python3 -m unittest discover -s App
 ```
 
 The macOS helper owns the BLE handshake, L2CAP framing, and timeouts. Its

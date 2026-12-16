@@ -1,14 +1,18 @@
 import argparse
+import csv
 import queue
 import subprocess
 import sys
 import threading
 import tkinter as tk
 from pathlib import Path
-from tkinter import ttk
+from tkinter import filedialog, ttk
+
+from labels import load_labels
 
 
 IDENTIFICATION = (0x1A, 0x9B)
+CLUSTER_LABEL = "8P0-920-xxx-17-MY7.lbl"
 ECUS = {
     "01 - Engine": (0x01, (1, 7, 29, 62, 67, 74)),
     "07 - Instrument cluster": (0x07, (1, 3, 26)),
@@ -113,12 +117,14 @@ class Tester:
         self.poll_timer = None
         self.last_ecu = None
         self.payloads = {}
+        self.labels = {}
+        self.label_profiles = {}
         self.cursor = 0
         self.status = tk.StringVar(value="Disconnected")
         self.identity = tk.StringVar(value="Not read")
         self.ecu = tk.StringVar(value="07 - Instrument cluster")
         root.title("DoBLE Diagnostic Tester" + (" - DEMO" if demo else ""))
-        root.minsize(720, 390)
+        root.minsize(820, 500)
         frame = ttk.Frame(root, padding=12)
         frame.pack(fill="both", expand=True)
         top = ttk.Frame(frame)
@@ -134,22 +140,53 @@ class Tester:
         self.id_button.pack(side="left", padx=8)
         ttk.Label(frame, text="ECU ID (ASCII)").pack(anchor="w", pady=(10, 0))
         ttk.Entry(frame, textvariable=self.identity, state="readonly").pack(fill="x")
+        label_bar = ttk.Frame(frame)
+        label_bar.pack(fill="x", pady=(8, 0))
+        self.label_button = ttk.Button(label_bar, text="Load LBL...", command=self.choose_label)
+        self.label_button.pack(side="left")
+        self.label_status = tk.StringVar(value="No measurement labels loaded")
+        ttk.Label(label_bar, textvariable=self.label_status).pack(side="left", padx=8)
         ttk.Label(frame, text="Select measurement blocks (Ctrl/Cmd-click for multiple)").pack(anchor="w", pady=(10, 0))
-        table = ttk.Frame(frame)
-        table.pack(fill="both", expand=True)
-        self.blocks = ttk.Treeview(table, columns=("v1", "v2", "v3", "v4", "status"), height=8)
+        workspace = ttk.Panedwindow(frame, orient="horizontal")
+        workspace.pack(fill="both", expand=True)
+        table = ttk.Frame(workspace)
+        workspace.add(table, weight=1)
+        self.blocks = ttk.Treeview(table, columns=("label", "status"), height=8)
         self.blocks.heading("#0", text="Block")
         self.blocks.column("#0", width=62, minwidth=56, stretch=False)
-        for i in range(1, 5):
-            self.blocks.heading(f"v{i}", text=f"Field {i}")
-            self.blocks.column(f"v{i}", width=110, minwidth=60)
+        self.blocks.heading("label", text="Group")
+        self.blocks.column("label", width=160, minwidth=90)
         self.blocks.heading("status", text="Result")
-        self.blocks.column("status", width=175, minwidth=105)
+        self.blocks.column("status", width=85, minwidth=65)
         scroll = ttk.Scrollbar(table, orient="vertical", command=self.blocks.yview)
         self.blocks.configure(yscrollcommand=scroll.set)
         scroll.pack(side="right", fill="y")
         self.blocks.pack(side="left", fill="both", expand=True)
-        self.blocks.bind("<<TreeviewSelect>>", lambda _: self.show_payload())
+        self.blocks.bind("<<TreeviewSelect>>", self.show_selection)
+
+        live = ttk.Frame(workspace)
+        workspace.add(live, weight=4)
+        readings = tk.Canvas(live, highlightthickness=0, width=520, height=235,
+                             background=root.cget("background"))
+        live_scroll = ttk.Scrollbar(live, orient="vertical", command=readings.yview)
+        readings.configure(yscrollcommand=live_scroll.set)
+        live_scroll.pack(side="right", fill="y")
+        readings.pack(side="left", fill="both", expand=True)
+        self.live_rows = ttk.Frame(readings)
+        window = readings.create_window(0, 0, window=self.live_rows, anchor="nw")
+        self.live_cards = {}
+        self.live_width = 520
+
+        def resize_readings(_event=None):
+            self.live_width = readings.winfo_width()
+            readings.itemconfigure(window, width=self.live_width)
+            readings.configure(scrollregion=readings.bbox(window))
+            for _, captions in self.live_cards.values():
+                for caption in captions:
+                    caption.configure(wraplength=max(70, (self.live_width - 64) // 4))
+
+        readings.bind("<Configure>", resize_readings)
+        self.live_rows.bind("<Configure>", resize_readings)
         self.payload_label = tk.StringVar(value="Raw block payload")
         ttk.Label(frame, textvariable=self.payload_label).pack(anchor="w", pady=(6, 0))
         details = ttk.Frame(frame)
@@ -177,20 +214,115 @@ class Tester:
         self.last_ecu = None
         self.payloads.clear()
         self.blocks.delete(*self.blocks.get_children())
-        for number in ECUS.get(self.ecu.get(), (None, (1,)))[1]:
-            self.insert_block(number)
-        self.blocks.selection_set(self.blocks.get_children()[0])
+        self.select_profile()
+        self.populate_blocks()
+
+    def select_profile(self):
+        self.labels = {}
+        self.label_status.set("No measurement labels loaded")
+        ecu = self.ecu.get().strip()
+        self.label_ecu = ecu
+        if ecu not in self.label_profiles and ecu in ("07", "07 - Instrument cluster"):
+            root = Path(__file__).resolve().parent.parent
+            for path in (root / CLUSTER_LABEL, root / "LBL" / CLUSTER_LABEL):
+                if path.is_file():
+                    self.load_profile(path)
+                    break
+        elif ecu in self.label_profiles:
+            path, self.labels = self.label_profiles[ecu]
+            self.label_status.set(path.name)
+    def populate_blocks(self):
+        selected = self.blocks.selection()
+        rows = {iid: self.blocks.item(iid, "values")[1:] for iid in self.blocks.get_children()}
+        self.blocks.delete(*self.blocks.get_children())
+        defaults = ECUS.get(self.ecu.get(), (None, (1,)))[1]
+        for number in sorted(set(defaults) | self.labels.keys() | {int(iid) for iid in rows}):
+            iid = self.insert_block(number)
+            self.set_block_values(iid, *rows.get(iid, ()))
+        self.blocks.selection_set(selected or (str(defaults[0]),))
+        self.rebuild_live_rows(self.blocks.selection())
         self.show_payload()
+
+    def show_selection(self, _event=None):
+        selected = self.blocks.selection()
+        if selected != tuple(self.live_cards):
+            self.rebuild_live_rows(selected)
+        self.show_payload()
+
+    def rebuild_live_rows(self, selected):
+        for child in self.live_rows.winfo_children():
+            child.destroy()
+        self.live_cards.clear()
+        if not selected:
+            ttk.Label(self.live_rows, text="Select a block to see its readings.", padding=12).pack(anchor="w")
+        for iid in selected:
+            block = self.labels.get(int(iid))
+            title = f"Group {int(iid):03d}"
+            if block and block.title:
+                title += f"  |  {block.title}"
+            row = ttk.Labelframe(self.live_rows, text=title, padding=(6, 8))
+            row.pack(fill="x", padx=8, pady=(4, 8))
+            values, captions = [], []
+            for index in range(4):
+                row.columnconfigure(index, weight=1, uniform="measurement")
+                value = ttk.Label(row, anchor="center", relief="groove", padding=(4, 6),
+                                  font=("TkDefaultFont", 14, "bold"))
+                value.grid(row=0, column=index, padx=4, sticky="ew")
+                name, notes = block.fields.get(index + 1, ("", "")) if block else ("", "")
+                text = name or f"Field {index + 1}"
+                if notes:
+                    text += "\n" + notes
+                caption = ttk.Label(row, text=text, anchor="n", justify="center",
+                                    wraplength=max(70, (self.live_width - 64) // 4))
+                caption.grid(row=1, column=index, padx=4, pady=(5, 0), sticky="new")
+                values.append(value)
+                captions.append(caption)
+            self.live_cards[iid] = (values, captions)
+            self.update_live_row(iid)
+
+    def update_live_row(self, iid):
+        if iid in self.live_cards:
+            data = self.payloads.get(iid)
+            fields = block_fields(data) if data is not None else ("",) * 4
+            for label, value in zip(self.live_cards[iid][0], fields):
+                label.configure(text=value or "\N{EM DASH}")
+
+    def choose_label(self):
+        name = filedialog.askopenfilename(parent=self.root, title="Select ECU measuring-block labels",
+                                          filetypes=[("VCDS label files", "*.lbl *.LBL"), ("All files", "*")])
+        if name and self.load_profile(Path(name)):
+            self.populate_blocks()
+
+    def load_profile(self, path):
+        try:
+            labels = load_labels(path)
+        except (OSError, UnicodeError, ValueError, csv.Error) as error:
+            self.status.set(f"Could not load {path.name}: {error}")
+            return False
+        self.labels = labels
+        self.label_ecu = self.ecu.get().strip()
+        self.label_profiles[self.label_ecu] = (path, labels)
+        self.label_status.set(path.name)
+        return True
 
     def show_payload(self):
         selected = self.blocks.selection()
         focus = self.blocks.focus()
         iid = focus if focus in selected else next(iter(selected), None)
         data = self.payloads.get(iid)
-        label = "Raw block payload" if iid is None else f"Raw block {int(iid):03d} payload"
+        block = self.labels.get(int(iid)) if iid is not None else None
+        label = "Block details / raw payload" if iid is None else f"Block {int(iid):03d} details"
         if data is not None:
             label += f" ({len(data)} bytes)"
-        text = "" if data is None else data.hex(" ").upper()
+        lines = []
+        if block:
+            values = block_fields(data) if data is not None else ("",) * 4
+            for slot, (name, notes) in sorted(block.fields.items()):
+                line = f"{slot}. {name}: {values[slot - 1] or '-'}"
+                lines.append(f"{line}  [{notes}]" if notes else line)
+        if data is not None:
+            lines.append(data.hex(" ").upper())
+        text = "\n".join(lines)
         if label == self.payload_label.get() and text == self.payload_view.get("1.0", "end-1c"):
             return
         self.payload_view.configure(state="normal")
@@ -203,7 +335,13 @@ class Tester:
         iid = str(number)
         if not self.blocks.exists(iid):
             self.blocks.insert("", "end", iid=iid, text=f"{number:03d}")
+            self.set_block_values(iid)
         return iid
+
+    def set_block_values(self, iid, *values):
+        block = self.labels.get(int(iid))
+        self.blocks.item(iid, values=(block.title if block else "", *values))
+        self.update_live_row(iid)
 
     def add_block(self):
         text = self.block_input.get().strip()
@@ -216,6 +354,7 @@ class Tester:
         self.connect_button.configure(text="Disconnect" if self.bridge else "Connect")
         idle = self.pending is None and not self.polling
         self.ecu_box.configure(state="normal" if idle else "disabled")
+        self.label_button.configure(state="normal" if idle else "disabled")
         self.id_button.configure(state="normal" if self.ready and idle else "disabled")
         self.poll_button.configure(text="Stop live polling" if self.polling else "Start live polling",
                                    state="normal" if self.ready and (idle or self.polling) else "disabled")
@@ -230,7 +369,7 @@ class Tester:
         try:
             self.bridge = DemoBridge() if self.demo else MacBridge()
         except FileNotFoundError:
-            self.status.set("BLE helper missing. Run: sh DiagnosticTester/macos/build.sh")
+            self.status.set("BLE helper missing. Run: sh App/macos/build.sh")
         except OSError as error:
             self.status.set(f"Could not launch BLE helper: {error}")
         else:
@@ -247,7 +386,7 @@ class Tester:
         self.payloads.clear()
         self.show_payload()
         for iid in self.blocks.get_children():
-            self.blocks.item(iid, values=())
+            self.set_block_values(iid)
         self.status.set(message)
         self.update_controls()
 
@@ -269,12 +408,15 @@ class Tester:
         except OSError as error:
             self.disconnect(f"BLE send failed: {error}")
             return False
-        if self.last_ecu != ecu:
+        if self.last_ecu != ecu or self.label_ecu != text:
             self.identity.set("Not read")
             self.payloads.clear()
-            self.show_payload()
+            if self.label_ecu != text:
+                self.select_profile()
+                self.populate_blocks()
             for iid in self.blocks.get_children():
-                self.blocks.item(iid, values=())
+                self.set_block_values(iid)
+            self.show_payload()
             self.last_ecu = ecu
         self.pending = (service, parameter)
         self.status.set("Reading ECU ID..." if service == 0x1A else f"Reading block {parameter:03d}...")
@@ -341,16 +483,16 @@ class Tester:
             if service == 0x1A:
                 self.identity.set("Read failed")
             else:
-                self.blocks.item(str(parameter), values=("", "", "", "", str(error)))
                 self.payloads.pop(str(parameter), None)
+                self.set_block_values(str(parameter), str(error))
                 self.show_payload()
             self.status.set(str(error))
         else:
             if service == 0x1A:
                 self.identity.set(ascii_id(data))
             else:
-                self.blocks.item(str(parameter), values=(*block_fields(data), "OK"))
                 self.payloads[str(parameter)] = data
+                self.set_block_values(str(parameter), "OK")
                 self.show_payload()
             self.status.set("ECU ID received." if service == 0x1A else f"Block {parameter:03d} updated.")
         if self.polling:
