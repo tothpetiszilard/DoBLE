@@ -9,6 +9,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include <string.h>
 
 #define DIAG_FAST_CYCLE_MS          (5U)
 #define DIAG_SLOW_CYCLE_DIV         (10U)
@@ -34,7 +35,8 @@ static volatile Diag_State state = DIAG_IDLE;
 static volatile bool canActive = false;
 static volatile bool deinitRequested = false;
 static uint8_t actualEcuId = 0U;
-static uint8_t actualDid = 0U;
+static uint8_t actualRequest[DIAG_MAX_DATA_LEN];
+static uint16_t actualRequestLength = 0U;
 static uint16_t requestTicks = 0U;
 static Diag_CallbackType *callback = NULL;
 
@@ -47,12 +49,17 @@ static void Diag_ProcessImmediate(void);
 static void Diag_AdvanceRequest(void);
 static void Diag_TickRequestTimeout(void);
 static void Diag_ReleaseCan(void);
-static void Diag_Complete(uint8_t status, const uint8_t *dataPtr, uint8_t dataLength);
+static void Diag_Complete(uint8_t status, const uint8_t *dataPtr, uint16_t dataLength);
 
-Diag_ReturnType Diag_ReqDid(uint8_t ecuId, uint8_t did)
+Diag_ReturnType Diag_Request(uint8_t ecuId, const uint8_t *reqPtr, uint16_t reqLen)
 {
     bool startTask = false;
     bool configureCan = false;
+
+    if ((NULL == reqPtr) || (0U == reqLen) || (reqLen > DIAG_MAX_DATA_LEN) || (reqLen > KWP_MAX_DATA_LEN))
+    {
+        return DIAG_ERR;
+    }
 
     taskENTER_CRITICAL();
     if (NULL == callback)
@@ -66,7 +73,8 @@ Diag_ReturnType Diag_ReqDid(uint8_t ecuId, uint8_t did)
         return DIAG_BUSY;
     }
     actualEcuId = ecuId;
-    actualDid = did;
+    (void)memcpy(actualRequest, reqPtr, reqLen);
+    actualRequestLength = reqLen;
     requestTicks = 0U;
     state = DIAG_REQUEST;
     startTask = (diagTaskHandle == NULL);
@@ -128,7 +136,7 @@ Diag_ReturnType Diag_ReqDid(uint8_t ecuId, uint8_t did)
         }
     }
 
-    DIAG_DBG_RESET_REQUEST(ecuId, did);
+    DIAG_DBG_RESET_REQUEST(ecuId, reqPtr[0]);
     CAN_SetDiagnosticNotifyTask(diagTaskHandle, DIAG_EVT_CAN_RX);
     canActive = true;
     (void)xTaskNotify(diagTaskHandle, DIAG_EVT_REQ_START, eSetBits);
@@ -262,7 +270,8 @@ static void Diag_ProcessImmediate(void)
 
 static void Diag_AdvanceRequest(void)
 {
-    uint8_t dataBuffer[12U];
+    const uint8_t *respPtr = NULL;
+    uint16_t respLen = 0U;
     Kwp_ReturnType result;
 
     if (state == DIAG_IDLE)
@@ -272,7 +281,7 @@ static void Diag_AdvanceRequest(void)
 
     if (state == DIAG_REQUEST)
     {
-        result = Kwp_RequestData(actualEcuId, actualDid);
+        result = Kwp_Request(actualEcuId, actualRequest, actualRequestLength);
         if (result == KWP_OK)
         {
             state = DIAG_READ;
@@ -282,7 +291,7 @@ static void Diag_AdvanceRequest(void)
             Diag_Complete(DIAG_STATUS_ECU, NULL, 0U);
             return;
         }
-        else if (KWP_ERR == Kwp_GetDataFromECU(dataBuffer))
+        else if (KWP_ERR == Kwp_GetResponse(&respPtr, &respLen))
         {
             Diag_Complete(DIAG_STATUS_ECU, NULL, 0U);
             return;
@@ -291,10 +300,10 @@ static void Diag_AdvanceRequest(void)
 
     if (state == DIAG_READ)
     {
-        result = Kwp_GetDataFromECU(dataBuffer);
+        result = Kwp_GetResponse(&respPtr, &respLen);
         if (result == KWP_OK)
         {
-            Diag_Complete(DIAG_STATUS_OK, dataBuffer, sizeof(dataBuffer));
+            Diag_Complete(DIAG_STATUS_OK, respPtr, respLen);
         }
         else if (result == KWP_ERR)
         {
@@ -368,23 +377,21 @@ static void Diag_ReleaseCan(void)
     CAN_ReleaseDiagnostics();
 }
 
-static void Diag_Complete(uint8_t status, const uint8_t *dataPtr, uint8_t dataLength)
+static void Diag_Complete(uint8_t status, const uint8_t *dataPtr, uint16_t dataLength)
 {
     Diag_CallbackType *cb;
     uint8_t ecuId;
-    uint8_t did;
 
     taskENTER_CRITICAL();
     cb = callback;
     ecuId = actualEcuId;
-    did = actualDid;
     state = DIAG_IDLE;
     requestTicks = 0U;
     taskEXIT_CRITICAL();
 
     if (NULL != cb)
     {
-        cb(status, ecuId, did, dataPtr, dataLength);
+        cb(status, ecuId, dataPtr, dataLength);
     }
 }
 

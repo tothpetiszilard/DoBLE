@@ -6,18 +6,27 @@ import SwiftUI
 private let echoPsm = CBL2CAPPSM(0x004F)
 private let targetName = "KW36_DOBLE"
 private let canModeCommandHeader = Data([0x43, 0x41, 0x4E, 0x01])
-private let diagnosticRequestHeader = Data([0x44, 0x42, 0x4C, 0x45, 0x02, 0x01])
 private let handshakeResponseLength = 17
 private let diagnosticResponseHeaderLength = 10
 private let diagnosticDataLength = 12
 private let handshakeResponseType: UInt8 = 0x81
-private let diagnosticResponseType: UInt8 = 0x82
+private let kwpRequestHeader = Data([0x44, 0x42, 0x4C, 0x45, 0x03, 0x01])
+private let kwpResponseType: UInt8 = 0x83
+private let kwpMaxPayloadLength = 254
+private let readDIDService: UInt8 = 0x21
+private let readDIDResponse: UInt8 = 0x61
 private let handshakeProtocolMajor: UInt8 = 1
 private let handshakeProtocolMinor: UInt8 = 0
 private let handshakeClientMacOS: UInt8 = 1
 private let handshakeDeviceKW36: UInt8 = 1
 private let handshakeCapabilityCAN: UInt8 = 0x01
 private let handshakeCapabilityCANFD: UInt8 = 0x02
+
+private struct PendingDiagnostic {
+    let ecuId: UInt8
+    let serviceId: UInt8
+    let did: UInt8?
+}
 
 private enum CANMode: UInt8 {
     case classic = 0
@@ -122,6 +131,29 @@ private struct ContentView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
 
+            GroupBox("KWP2000 · Raw service request") {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        TextField("ECU ID (hex)", text: $bluetooth.ecuIdInput)
+                            .frame(width: 110)
+                        TextField("Request bytes (hex), e.g. 1A 9B", text: $bluetooth.kwpRequestInput)
+                            .font(.system(.body, design: .monospaced))
+                        Button("Send") {
+                            bluetooth.sendKWPRequest(ecuId: bluetooth.ecuIdInput, request: bluetooth.kwpRequestInput)
+                        }
+                        .disabled(!bluetooth.canSendDiagnosticCommand)
+                    }
+                    Text(bluetooth.kwpSummary)
+                        .font(.caption)
+                        .textSelection(.enabled)
+                    Text(bluetooth.kwpResponseData.isEmpty ? "No KWP response yet." : bluetooth.kwpResponseData)
+                        .font(.system(.caption, design: .monospaced))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
             GroupBox("Latest CAN response (ID 0x432)") {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(bluetooth.canResponseSummary)
@@ -151,12 +183,12 @@ private struct ContentView: View {
                 .disabled(!bluetooth.canConnect || device.name != targetName)
             }
 
-            Text("Connect to KW36_DOBLE on PSM 0x004F. Diagnostics use TP2.0/KWP2000 over classic CAN at 500 kbps; the session starts on the first DID request and ends on disconnect.")
+            Text("Connect to KW36_DOBLE on PSM 0x004F. Diagnostics use TP2.0/KWP2000 over classic CAN at 500 kbps; the session starts on the first DID or raw KWP request and ends on disconnect.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
         .padding()
-        .frame(minWidth: 560, minHeight: 570)
+        .frame(minWidth: 560, minHeight: 700)
     }
 }
 
@@ -173,6 +205,9 @@ private final class BluetoothController: NSObject, ObservableObject {
     @Published private(set) var diagnosticSessionActive = false
     @Published var ecuIdInput = "07"
     @Published var didInput = "00"
+    @Published private(set) var kwpSummary = "No raw KWP request yet."
+    @Published private(set) var kwpResponseData = ""
+    @Published var kwpRequestInput = "1A 9B"
 
     private var central: CBCentralManager!
     private var activePeripheral: CBPeripheral?
@@ -190,7 +225,7 @@ private final class BluetoothController: NSObject, ObservableObject {
     private var canPollTimer: DispatchWorkItem?
     private var canPollingEnabled = false
     private var pendingCANPoll = false
-    private var pendingDiagnostic: (ecuId: UInt8, did: UInt8)?
+    private var pendingDiagnostic: PendingDiagnostic?
 
     var bluetoothReady: Bool {
         central?.state == .poweredOn
@@ -293,6 +328,8 @@ private final class BluetoothController: NSObject, ObservableObject {
         diagnosticSummary = "No diagnostic request yet."
         diagnosticData = ""
         diagnosticSessionActive = false
+        kwpSummary = "No raw KWP request yet."
+        kwpResponseData = ""
         guard let channel else { return }
         channel.inputStream.delegate = nil
         channel.outputStream.delegate = nil
@@ -331,22 +368,53 @@ private final class BluetoothController: NSObject, ObservableObject {
             return
         }
 
-        canPollTimer?.cancel()
-        canPollTimer = nil
-        pendingDiagnostic = (ecuId, did)
         diagnosticSummary = String(format: "Reading DID 0x%02X from ECU 0x%02X…", did, ecuId)
         diagnosticData = ""
+        startKWPRequest(ecuId: ecuId, serviceId: readDIDService, parameters: [did], did: did)
+    }
+
+    func sendKWPRequest(ecuId ecuText: String, request requestText: String) {
+        guard canSendDiagnosticCommand else { return }
+
+        guard let ecuId = parseHexByte(ecuText) else {
+            kwpSummary = "Enter the ECU ID as a hexadecimal byte (00–FF)."
+            return
+        }
+        guard let request = parseHexBytes(requestText), let serviceId = request.first,
+              request.count <= kwpMaxPayloadLength else {
+            kwpSummary = "Enter 1–\(kwpMaxPayloadLength) request bytes as hex, starting with the service ID."
+            return
+        }
+
+        kwpSummary = String(format: "Sending service 0x%02X to ECU 0x%02X…", serviceId, ecuId)
+        kwpResponseData = ""
+        startKWPRequest(ecuId: ecuId, serviceId: serviceId, parameters: request.dropFirst(), did: nil)
+    }
+
+    private func startKWPRequest(ecuId: UInt8, serviceId: UInt8, parameters: ArraySlice<UInt8>, did: UInt8?) {
+        canPollTimer?.cancel()
+        canPollTimer = nil
+        pendingDiagnostic = PendingDiagnostic(ecuId: ecuId, serviceId: serviceId, did: did)
         status = "Starting on-demand TP2.0/KWP2000 diagnostic request…"
 
-        var command = diagnosticRequestHeader
+        var command = kwpRequestHeader
         command.append(ecuId)
-        command.append(did)
+        command.append(UInt8(1 + parameters.count))
+        command.append(serviceId)
+        command.append(contentsOf: parameters)
         queueOutput(command)
+        armDiagnosticTimeout()
+    }
 
+    private func armDiagnosticTimeout() {
         let timeout = DispatchWorkItem { [weak self] in
-            guard let self, self.pendingDiagnostic != nil else { return }
+            guard let self, let pending = self.pendingDiagnostic else { return }
             self.pendingDiagnostic = nil
-            self.diagnosticSummary = "Diagnostic request timed out."
+            if pending.did == nil {
+                self.kwpSummary = "KWP request timed out."
+            } else {
+                self.diagnosticSummary = "Diagnostic request timed out."
+            }
             self.status = "FAIL: timed out waiting for the ECU diagnostic response."
             if self.canPollingEnabled {
                 self.scheduleCANPoll(after: 0.1)
@@ -354,6 +422,23 @@ private final class BluetoothController: NSObject, ObservableObject {
         }
         diagnosticTimeout = timeout
         DispatchQueue.main.asyncAfter(deadline: .now() + 35, execute: timeout)
+    }
+
+    private func parseHexBytes(_ text: String) -> [UInt8]? {
+        let cleaned = text
+            .replacingOccurrences(of: "0x", with: "", options: .caseInsensitive)
+            .filter { !$0.isWhitespace && $0 != "," && $0 != ":" }
+        guard cleaned.count % 2 == 0 else { return nil }
+
+        var bytes: [UInt8] = []
+        var index = cleaned.startIndex
+        while index < cleaned.endIndex {
+            let next = cleaned.index(index, offsetBy: 2)
+            guard let byte = UInt8(cleaned[index..<next], radix: 16) else { return nil }
+            bytes.append(byte)
+            index = next
+        }
+        return bytes
     }
 
     private func parseHexByte(_ text: String) -> UInt8? {
@@ -501,16 +586,16 @@ private final class BluetoothController: NSObject, ObservableObject {
 
             let header = [UInt8](inputBuffer.prefix(diagnosticResponseHeaderLength))
             guard Data(header[0..<4]) == Data("DBLE".utf8),
-                  header[4] == diagnosticResponseType,
+                  header[4] == kwpResponseType,
                   header[5] == 1,
                   header[7] == pendingDiagnostic.ecuId,
-                  header[8] == pendingDiagnostic.did else {
+                  header[8] == pendingDiagnostic.serviceId else {
                 failTransfer("invalid KWP diagnostic response.")
                 return
             }
 
             let dataLength = Int(header[9])
-            guard dataLength == 0 || dataLength == diagnosticDataLength else {
+            guard header[6] == 0 ? (1...kwpMaxPayloadLength).contains(dataLength) : dataLength == 0 else {
                 failTransfer("KWP diagnostic response has an invalid data length.")
                 return
             }
@@ -523,39 +608,11 @@ private final class BluetoothController: NSObject, ObservableObject {
             diagnosticTimeout = nil
             self.pendingDiagnostic = nil
 
-            switch response[6] {
-            case 0 where dataLength == diagnosticDataLength:
-                diagnosticSessionActive = true
-                let payload = Array(response[diagnosticResponseHeaderLength..<responseLength])
-                diagnosticSummary = String(
-                    format: "Read DID 0x%02X from ECU 0x%02X.",
-                    pendingDiagnostic.did,
-                    pendingDiagnostic.ecuId
-                )
-                diagnosticData = payload.map { String(format: "%02X", $0) }.joined(separator: " ")
-                status = "PASS: KWP2000 DID response received."
-            case 1:
-                diagnosticSummary = "Invalid diagnostic request."
-                status = "FAIL: KW36 rejected the diagnostic request format."
-            case 2:
-                diagnosticSummary = "Diagnostic stack is busy."
-                status = "FAIL: another diagnostic request is in progress."
-            case 3:
-                diagnosticSummary = "CAN could not be configured for diagnostics."
-                status = "FAIL: CAN setup failed."
-            case 5:
-                diagnosticSessionActive = true
-                diagnosticSummary = "ECU response timed out."
-                status = "FAIL: diagnostic request timed out."
-            case 6:
-                diagnosticSummary = "KW36 could not initialize the diagnostic stack."
-                status = "FAIL: diagnostic task could not start; check firmware heap."
-            default:
-                if response[6] == 4 {
-                    diagnosticSessionActive = true
-                }
-                diagnosticSummary = "ECU rejected or could not complete the KWP request."
-                status = "FAIL: KWP2000 request failed."
+            let payload = Array(response[diagnosticResponseHeaderLength..<responseLength])
+            if let did = pendingDiagnostic.did {
+                handleDIDResponse(ecuId: pendingDiagnostic.ecuId, did: did, status: response[6], payload: payload)
+            } else {
+                handleKWPResponse(pendingDiagnostic, status: response[6], payload: payload)
             }
 
             if canPollingEnabled {
@@ -624,6 +681,94 @@ private final class BluetoothController: NSObject, ObservableObject {
         }
     }
 
+    private func handleDIDResponse(ecuId: UInt8, did: UInt8, status code: UInt8, payload: [UInt8]) {
+        switch code {
+        case 0:
+            diagnosticSessionActive = true
+            if payload.count >= 2 + diagnosticDataLength, payload[0] == readDIDResponse, payload[1] == did {
+                diagnosticSummary = String(format: "Read DID 0x%02X from ECU 0x%02X.", did, ecuId)
+                diagnosticData = payload.dropFirst(2).prefix(diagnosticDataLength)
+                    .map { String(format: "%02X", $0) }.joined(separator: " ")
+                status = "PASS: KWP2000 DID response received."
+            } else if payload.count >= 3, payload[0] == 0x7F, payload[1] == readDIDService {
+                diagnosticSummary = String(format: "ECU rejected the DID read (NRC 0x%02X).", payload[2])
+                status = "FAIL: KWP2000 DID request rejected."
+            } else {
+                diagnosticSummary = "ECU returned an unexpected DID reply."
+                status = "FAIL: invalid KWP2000 DID response."
+            }
+        case 1:
+            diagnosticSummary = "Invalid diagnostic request."
+            status = "FAIL: KW36 rejected the diagnostic request format."
+        case 2:
+            diagnosticSummary = "Diagnostic stack is busy."
+            status = "FAIL: another diagnostic request is in progress."
+        case 3:
+            diagnosticSummary = "CAN could not be configured for diagnostics."
+            status = "FAIL: CAN setup failed."
+        case 5:
+            diagnosticSessionActive = true
+            diagnosticSummary = "ECU response timed out."
+            status = "FAIL: diagnostic request timed out."
+        case 6:
+            diagnosticSummary = "KW36 could not initialize the diagnostic stack."
+            status = "FAIL: diagnostic task could not start; check firmware heap."
+        default:
+            if code == 4 {
+                diagnosticSessionActive = true
+            }
+            diagnosticSummary = "ECU rejected or could not complete the KWP request."
+            status = "FAIL: KWP2000 request failed."
+        }
+    }
+
+    private func handleKWPResponse(_ request: PendingDiagnostic, status code: UInt8, payload: [UInt8]) {
+        switch code {
+        case 0 where !payload.isEmpty:
+            diagnosticSessionActive = true
+            kwpResponseData = formatCANPayload(payload)
+            if payload[0] == 0x7F, payload.count >= 3 {
+                kwpSummary = String(
+                    format: "Negative response from ECU 0x%02X: service 0x%02X, NRC 0x%02X.",
+                    request.ecuId,
+                    payload[1],
+                    payload[2]
+                )
+                status = "PASS: KWP2000 negative response received."
+            } else {
+                kwpSummary = String(
+                    format: "Response 0x%02X from ECU 0x%02X (%d bytes).",
+                    payload[0],
+                    request.ecuId,
+                    payload.count
+                )
+                status = "PASS: KWP2000 response received."
+            }
+        case 1:
+            kwpSummary = "Invalid KWP request."
+            status = "FAIL: KW36 rejected the KWP request format."
+        case 2:
+            kwpSummary = "Diagnostic stack is busy."
+            status = "FAIL: another diagnostic request is in progress."
+        case 3:
+            kwpSummary = "CAN could not be configured for diagnostics."
+            status = "FAIL: CAN setup failed."
+        case 5:
+            diagnosticSessionActive = true
+            kwpSummary = "ECU response timed out."
+            status = "FAIL: diagnostic request timed out."
+        case 6:
+            kwpSummary = "KW36 could not initialize the diagnostic stack."
+            status = "FAIL: diagnostic task could not start; check firmware heap."
+        default:
+            if code == 4 {
+                diagnosticSessionActive = true
+            }
+            kwpSummary = "TP2.0/KWP session failed or the ECU did not answer."
+            status = "FAIL: KWP2000 request failed."
+        }
+    }
+
     private func scheduleCANPoll(after delay: TimeInterval) {
         guard canPollingEnabled, channel != nil, pendingDiagnostic == nil else { return }
 
@@ -687,6 +832,7 @@ private final class BluetoothController: NSObject, ObservableObject {
             handshakeSummary = "Handshake failed."
         }
         diagnosticSummary = "Diagnostic request failed."
+        kwpSummary = "Diagnostic request failed."
         status = "FAIL: \(message)"
     }
 }

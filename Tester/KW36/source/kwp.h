@@ -9,6 +9,9 @@
 #define KWP_ERR     (1U)
 #define KWP_PENDING (2U)
 
+/* Max KWP message size (SID + parameters) carried by the 256-byte TP2.0 buffers */
+#define KWP_MAX_DATA_LEN (254U)
+
 typedef uint8_t Kwp_ReturnType;
 
 extern Kwp_ReturnType Kwp_Init(void);
@@ -16,8 +19,8 @@ extern Kwp_ReturnType Kwp_DeInit(void);
 extern void Kwp_Process(void);
 extern void Kwp_Tick(void);
 
-extern Kwp_ReturnType Kwp_RequestData(uint8_t ecuId, uint8_t did);
-extern Kwp_ReturnType Kwp_GetDataFromECU(uint8_t *const dataPtr);
+extern Kwp_ReturnType Kwp_Request(uint8_t ecuId, const uint8_t *reqPtr, uint16_t reqLen);
+extern Kwp_ReturnType Kwp_GetResponse(const uint8_t **dataPtr, uint16_t *lenPtr);
 extern void Kwp_CancelRequest(void);
 
 extern void Kwp_Receive(uint8_t *dataPtr, uint16_t len);

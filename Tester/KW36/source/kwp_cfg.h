@@ -14,6 +14,7 @@
 #define Kwp_ConnectTp(ecuId)    (VwTp_Connect(ecuId))
 #define Kwp_DisconnectTp()      (VwTp_Disconnect(0u))
 #define Kwp_SendTp(msg)         (VwTp_Send(0u, msg, sizeof(msg)))
+#define Kwp_SendTpLen(msg, len) (VwTp_Send(0u, msg, len))
 
 #endif
 

@@ -35,18 +35,17 @@
 #define mCanReadResponseStatusNone_c (0U)
 #define mCanReadResponseStatusFrame_c (1U)
 #define mCanReadResponseStatusError_c (2U)
-#define mDiagnosticRequestType_c      (0x02U)
-#define mDiagnosticResponseType_c     (0x82U)
-#define mDiagnosticVersion_c          (1U)
-#define mDiagnosticRequestLength_c    (8U)
 #define mDiagnosticResponseHeaderLength_c (10U)
-#define mDiagnosticDataLength_c       (12U)
 #define mDiagnosticStatusInvalid_c    (1U)
 #define mDiagnosticStatusBusy_c       (2U)
 #define mDiagnosticStatusCan_c        (3U)
 #define mDiagnosticStatusEcu_c        (4U)
 #define mDiagnosticStatusTimeout_c    (5U)
 #define mDiagnosticStatusStack_c      (6U)
+#define mKwpRequestType_c             (0x03U)
+#define mKwpResponseType_c            (0x83U)
+#define mKwpVersion_c                 (1U)
+#define mKwpRequestHeaderLength_c     (8U)
 
 static void L2capEcho_SendData(deviceId_t deviceId,
                                uint16_t channelId,
@@ -65,53 +64,75 @@ static deviceId_t sDiagnosticDeviceId = gInvalidDeviceId_c;
 static uint16_t sDiagnosticChannelId = gL2capCidNotApplicable_c;
 static bool sDiagnosticChannelOpen = false;
 static bool sDiagnosticRequestPending = false;
+static uint8_t sDiagnosticRequestId = 0U;
+/* Only used from the diagnostic callback, which runs in the DiagCore task */
+static uint8_t sDiagnosticResponse[mDiagnosticResponseHeaderLength_c + DIAG_MAX_DATA_LEN];
 
 static void L2capEcho_SendDiagnosticResult(deviceId_t deviceId,
                                            uint16_t channelId,
                                            uint8_t status,
                                            uint8_t ecuId,
-                                           uint8_t did,
+                                           uint8_t requestId,
                                            const uint8_t *data,
-                                           uint8_t dataLength)
+                                           uint16_t dataLength,
+                                           uint8_t *pBuffer)
 {
-    uint8_t response[mDiagnosticResponseHeaderLength_c + mDiagnosticDataLength_c] = {
-        'D', 'B', 'L', 'E', mDiagnosticResponseType_c, mDiagnosticVersion_c,
-        status, ecuId, did, 0U
-    };
+    uint16_t length = 0U;
 
-    if (status == DIAG_STATUS_OK)
+    pBuffer[0] = 'D';
+    pBuffer[1] = 'B';
+    pBuffer[2] = 'L';
+    pBuffer[3] = 'E';
+    pBuffer[4] = mKwpResponseType_c;
+    pBuffer[5] = mKwpVersion_c;
+    pBuffer[6] = status;
+    pBuffer[7] = ecuId;
+    pBuffer[8] = requestId;
+
+    if ((status == 0U) && (data != NULL) && (dataLength > 0U) && (dataLength <= DIAG_MAX_DATA_LEN))
     {
-        if ((data != NULL) && (dataLength == mDiagnosticDataLength_c))
-        {
-            response[9] = dataLength;
-            (void)memcpy(&response[mDiagnosticResponseHeaderLength_c], data, dataLength);
-        }
-        else
-        {
-            response[6] = mDiagnosticStatusEcu_c;
-        }
+        length = dataLength;
+        (void)memcpy(&pBuffer[mDiagnosticResponseHeaderLength_c], data, length);
     }
+    else if (status == 0U)
+    {
+        pBuffer[6] = mDiagnosticStatusEcu_c;
+    }
+    pBuffer[9] = (uint8_t)length;
 
     L2capEcho_SendData(deviceId,
                       channelId,
-                      response,
-                      (uint16_t)(mDiagnosticResponseHeaderLength_c + response[9]));
+                      pBuffer,
+                      (uint16_t)(mDiagnosticResponseHeaderLength_c + length));
+}
+
+static void L2capEcho_SendDiagnosticError(deviceId_t deviceId,
+                                          uint16_t channelId,
+                                          uint8_t status,
+                                          uint8_t ecuId,
+                                          uint8_t requestId)
+{
+    uint8_t response[mDiagnosticResponseHeaderLength_c];
+
+    L2capEcho_SendDiagnosticResult(deviceId, channelId, status, ecuId, requestId,
+                                   NULL, 0U, response);
 }
 
 static void L2capEcho_DiagnosticCallback(uint8_t status,
                                          uint8_t ecuId,
-                                         uint8_t did,
                                          const uint8_t *data,
-                                         uint8_t dataLength)
+                                         uint16_t dataLength)
 {
     deviceId_t deviceId;
     uint16_t channelId;
+    uint8_t requestId;
     bool shouldSend;
 
     taskENTER_CRITICAL();
     shouldSend = sDiagnosticChannelOpen && sDiagnosticRequestPending;
     deviceId = sDiagnosticDeviceId;
     channelId = sDiagnosticChannelId;
+    requestId = sDiagnosticRequestId;
     sDiagnosticRequestPending = false;
     taskEXIT_CRITICAL();
 
@@ -136,34 +157,21 @@ static void L2capEcho_DiagnosticCallback(uint8_t status,
                                        channelId,
                                        responseStatus,
                                        ecuId,
-                                       did,
+                                       requestId,
                                        data,
-                                       dataLength);
+                                       dataLength,
+                                       sDiagnosticResponse);
     }
 }
 
-static void L2capEcho_HandleDiagnostic(deviceId_t deviceId,
-                                       uint16_t channelId,
-                                       const uint8_t *pRequest,
-                                       uint16_t packetLength)
+static void L2capEcho_StartDiagnostic(deviceId_t deviceId,
+                                      uint16_t channelId,
+                                      uint8_t ecuId,
+                                      const uint8_t *pKwpRequest,
+                                      uint16_t kwpRequestLength)
 {
-    uint8_t ecuId = (packetLength > 6U) ? pRequest[6] : 0U;
-    uint8_t did = (packetLength > 7U) ? pRequest[7] : 0U;
-    uint8_t immediateStatus = mDiagnosticStatusInvalid_c;
+    uint8_t immediateStatus;
     Diag_ReturnType result;
-
-    if ((packetLength != mDiagnosticRequestLength_c) ||
-        (pRequest[5] != mDiagnosticVersion_c))
-    {
-        L2capEcho_SendDiagnosticResult(deviceId,
-                                       channelId,
-                                       immediateStatus,
-                                       ecuId,
-                                       did,
-                                       NULL,
-                                       0U);
-        return;
-    }
 
     taskENTER_CRITICAL();
     if (!sDiagnosticChannelOpen || sDiagnosticRequestPending)
@@ -175,10 +183,11 @@ static void L2capEcho_HandleDiagnostic(deviceId_t deviceId,
     {
         sDiagnosticDeviceId = deviceId;
         sDiagnosticChannelId = channelId;
+        sDiagnosticRequestId = pKwpRequest[0];
         sDiagnosticRequestPending = true;
         taskEXIT_CRITICAL();
 
-        result = Diag_ReqDid(ecuId, did);
+        result = Diag_Request(ecuId, pKwpRequest, kwpRequestLength);
         if (result == DIAG_OK)
         {
             return;
@@ -205,13 +214,35 @@ static void L2capEcho_HandleDiagnostic(deviceId_t deviceId,
         }
     }
 
-    L2capEcho_SendDiagnosticResult(deviceId,
-                                   channelId,
-                                   immediateStatus,
-                                   ecuId,
-                                   did,
-                                   NULL,
-                                   0U);
+    L2capEcho_SendDiagnosticError(deviceId,
+                                  channelId,
+                                  immediateStatus,
+                                  ecuId,
+                                  pKwpRequest[0]);
+}
+
+static void L2capEcho_HandleKwpRequest(deviceId_t deviceId,
+                                       uint16_t channelId,
+                                       const uint8_t *pRequest,
+                                       uint16_t packetLength)
+{
+    uint8_t ecuId = (packetLength > 6U) ? pRequest[6] : 0U;
+    uint8_t requestLength = (packetLength > 7U) ? pRequest[7] : 0U;
+    uint8_t sid = (packetLength > mKwpRequestHeaderLength_c) ? pRequest[mKwpRequestHeaderLength_c] : 0U;
+
+    if ((packetLength < (mKwpRequestHeaderLength_c + 1U)) ||
+        (pRequest[5] != mKwpVersion_c) ||
+        (requestLength == 0U) ||
+        (requestLength > DIAG_MAX_DATA_LEN) ||
+        (packetLength != (uint16_t)(mKwpRequestHeaderLength_c + requestLength)))
+    {
+        L2capEcho_SendDiagnosticError(deviceId, channelId,
+                                      mDiagnosticStatusInvalid_c, ecuId, sid);
+        return;
+    }
+
+    L2capEcho_StartDiagnostic(deviceId, channelId, ecuId,
+                              &pRequest[mKwpRequestHeaderLength_c], requestLength);
 }
 
 static void L2capEcho_HandleHandshake(deviceId_t deviceId,
@@ -265,9 +296,9 @@ static void L2capEcho_DataCallback(deviceId_t deviceId,
         (pPacket[1] == 'B') &&
         (pPacket[2] == 'L') &&
         (pPacket[3] == 'E') &&
-        (pPacket[4] == mDiagnosticRequestType_c))
+        (pPacket[4] == mKwpRequestType_c))
     {
-        L2capEcho_HandleDiagnostic(deviceId, channelId, pPacket, packetLength);
+        L2capEcho_HandleKwpRequest(deviceId, channelId, pPacket, packetLength);
         return;
     }
 

@@ -22,3 +22,16 @@ choose another output path. The MCUXpresso ARM GCC toolchain and `make` must be
 available; if the toolchain is not on `PATH`, the script looks under
 `/Applications/MCUXpressoIDE_25.6.136/ide/plugins` by default. Set
 `MCUXPRESSO_IDE_ROOT` to a different IDE `ide/plugins` directory if needed.
+
+## Test KWP response-pending handling
+
+Run the host regression test from the repository root. It uses a mock TP2.0
+transport; no KW36 or ECU is needed.
+
+```sh
+mkdir -p build
+cc -std=c99 -Wall -Wextra -Werror -I Tester/KW36/source \
+  Tester/KW36/source/kwp.c Tester/KW36/tests/kwp_response_pending_test.c \
+  -o build/kwp_response_pending_test
+build/kwp_response_pending_test
+```

@@ -15,12 +15,15 @@
 #define DIAG_STATUS_ECU         (3U)
 #define DIAG_STATUS_TIMEOUT     (4U)
 
+#define DIAG_MAX_DATA_LEN       (254U)
+
 typedef uint8_t Diag_ReturnType;
-typedef void (Diag_CallbackType)(uint8_t, uint8_t, uint8_t, const uint8_t *, uint8_t);
+/* status, ecuId, complete KWP response (SID first, may be a 0x7F negative response), length */
+typedef void (Diag_CallbackType)(uint8_t, uint8_t, const uint8_t *, uint16_t);
 
 extern Diag_ReturnType Diag_Init(Diag_CallbackType *cb);
 extern Diag_ReturnType Diag_DeInit(void);
 extern void Diag_Cyclic(void *pvParameters);
-extern Diag_ReturnType Diag_ReqDid(uint8_t ecuId, uint8_t did);
+extern Diag_ReturnType Diag_Request(uint8_t ecuId, const uint8_t *reqPtr, uint16_t reqLen);
 
 #endif // DIAGCORE_H_

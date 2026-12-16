@@ -5,12 +5,12 @@
 
 #define KWP_SID_SESSION  (0x10U)
 #define KWP_SID_RID      (0x31U)
-#define KWP_SID_RDID     (0x21U)
 #define KWP_SID_RECUID   (0x1AU)
 #define KWP_SID_POSRESP  (0x40U)
 #define KWP_SID_NEGRESP  (0x7FU)
 #define KWP_SID_RCRRP    (0x78U)
-#define KWP_DID_DATA_LEN (12U)
+#define KWP_HEADER_LEN   (2U)
+#define KWP_LENGTH_HIGH_MASK (0x7FU)
 
 typedef enum
 {
@@ -27,15 +27,17 @@ typedef enum
     KWP_SESSION = 0x10U,
     KWP_ECUID = 0x1AU,
     KWP_ROUTINE = 0x31U,
-    KWP_READDID = 0x21U,
+    KWP_REQUEST = 0x80U,
     KWP_READY = 0x81U,
     KWP_CLOSE = 0xFFU
 } Kwp_StageType;
 
 static Kwp_StatusType commandStatus = KWP_IDLE;
 static Kwp_StageType diagStage = KWP_CONNECT;
-static uint8_t didBuffer[KWP_DID_DATA_LEN];
-static uint8_t dataId = 1U;
+static uint8_t reqBuffer[KWP_HEADER_LEN + KWP_MAX_DATA_LEN];
+static uint16_t reqLength = 0U;
+static uint8_t respBuffer[KWP_MAX_DATA_LEN];
+static uint16_t respLength = 0U;
 static uint8_t ecuId = 1U;
 static uint8_t connectedEcuId = 0U;
 static uint8_t retry = 0U;
@@ -51,7 +53,7 @@ static uint16_t kwpTimeout = 0U;
 static void Kwp_StartSession(uint8_t sessionId);
 static void Kwp_ReadEcuId(uint8_t idOption);
 static void Kwp_StartRoutine(uint8_t rid, uint16_t rEntOpt);
-static void Kwp_ReadData(uint8_t did);
+static void Kwp_SendRequest(void);
 
 Kwp_ReturnType Kwp_Init(void)
 {
@@ -94,11 +96,11 @@ Kwp_ReturnType Kwp_DeInit(void)
     return KWP_OK;
 }
 
-Kwp_ReturnType Kwp_RequestData(uint8_t requestedEcuId, uint8_t did)
+Kwp_ReturnType Kwp_Request(uint8_t requestedEcuId, const uint8_t *reqPtr, uint16_t reqLen)
 {
     Kwp_ReturnType retVal = KWP_PENDING;
 
-    if (kwpInitialized == 0U)
+    if ((kwpInitialized == 0U) || (NULL == reqPtr) || (0U == reqLen) || (reqLen > KWP_MAX_DATA_LEN))
     {
         return KWP_ERR;
     }
@@ -108,7 +110,14 @@ Kwp_ReturnType Kwp_RequestData(uint8_t requestedEcuId, uint8_t did)
         requestQueued = 1U;
         requestFailed = 0U;
         resultReady = 0U;
-        dataId = did;
+        respLength = 0U;
+        reqBuffer[0] = (uint8_t)(reqLen >> 8U);
+        reqBuffer[1] = (uint8_t)reqLen;
+        for (uint16_t i = 0U; i < reqLen; i++)
+        {
+            reqBuffer[KWP_HEADER_LEN + i] = reqPtr[i];
+        }
+        reqLength = reqLen;
         connectionRequested = 1U;
         retry = 0U;
         connectBackoff = 0U;
@@ -123,7 +132,7 @@ Kwp_ReturnType Kwp_RequestData(uint8_t requestedEcuId, uint8_t did)
             else if (diagStage == KWP_READY)
             {
                 ecuId = requestedEcuId;
-                diagStage = KWP_READDID;
+                diagStage = KWP_REQUEST;
             }
             else if (commandStatus == KWP_IDLE)
             {
@@ -137,7 +146,7 @@ Kwp_ReturnType Kwp_RequestData(uint8_t requestedEcuId, uint8_t did)
             diagStage = KWP_CONNECT;
         }
     }
-    else if ((ecuId != requestedEcuId) || (dataId != did))
+    else if ((ecuId != requestedEcuId) || (reqLength != reqLen))
     {
         retVal = KWP_ERR;
     }
@@ -145,11 +154,11 @@ Kwp_ReturnType Kwp_RequestData(uint8_t requestedEcuId, uint8_t did)
     if ((retVal != KWP_ERR) && (active != 0U) &&
         (diagStage == KWP_READY) && (commandStatus == KWP_IDLE))
     {
-        diagStage = KWP_READDID;
+        diagStage = KWP_REQUEST;
     }
 
     if ((retVal != KWP_ERR) && (active != 0U) &&
-        (diagStage == KWP_READDID) && (commandStatus == KWP_IDLE))
+        (diagStage == KWP_REQUEST) && (commandStatus == KWP_IDLE))
     {
         retVal = KWP_OK;
     }
@@ -157,21 +166,19 @@ Kwp_ReturnType Kwp_RequestData(uint8_t requestedEcuId, uint8_t did)
     return retVal;
 }
 
-Kwp_ReturnType Kwp_GetDataFromECU(uint8_t *const dataPtr)
+Kwp_ReturnType Kwp_GetResponse(const uint8_t **dataPtr, uint16_t *lenPtr)
 {
     Kwp_ReturnType retVal = KWP_PENDING;
 
-    if (NULL == dataPtr)
+    if ((NULL == dataPtr) || (NULL == lenPtr))
     {
         return KWP_ERR;
     }
 
     if (resultReady != 0U)
     {
-        for (uint8_t i = 0U; i < KWP_DID_DATA_LEN; i++)
-        {
-            dataPtr[i] = didBuffer[i];
-        }
+        *dataPtr = respBuffer;
+        *lenPtr = respLength;
         resultReady = 0U;
         requestQueued = 0U;
         retVal = KWP_OK;
@@ -197,7 +204,7 @@ void Kwp_Process(void)
     {
         commandStatus = KWP_IDLE;
         requestFailed = 1U;
-        if (diagStage == KWP_READDID)
+        if (diagStage == KWP_REQUEST)
         {
             diagStage = KWP_READY;
         }
@@ -251,8 +258,8 @@ void Kwp_Process(void)
                 diagStage = KWP_READY;
                 break;
 
-            case KWP_READDID:
-                Kwp_ReadData(dataId);
+            case KWP_REQUEST:
+                Kwp_SendRequest();
                 break;
 
             case KWP_CLOSE:
@@ -329,42 +336,47 @@ void Kwp_Tick(void)
 
 void Kwp_Receive(uint8_t *dataPtr, uint16_t len)
 {
+    uint16_t msgLen;
+    uint8_t expectedSid;
+
     if ((NULL == dataPtr) || (len < 3U) || (commandStatus != KWP_WAITRESULT))
     {
         return;
     }
 
-    if ((uint16_t)dataPtr[1] > (len - 2U))
+    /* Some ECUs set bit 7 of the high length byte on response-pending frames. */
+    msgLen = (uint16_t)(((uint16_t)(dataPtr[0] & KWP_LENGTH_HIGH_MASK) << 8U) | dataPtr[1]);
+    if ((msgLen == 0U) || (msgLen > (len - KWP_HEADER_LEN)) || (msgLen > KWP_MAX_DATA_LEN))
     {
         commandStatus = KWP_ERROR;
         return;
     }
 
-    if (dataPtr[2] == (uint8_t)(KWP_SID_POSRESP + diagStage))
+    expectedSid = (diagStage == KWP_REQUEST) ? reqBuffer[KWP_HEADER_LEN] : (uint8_t)diagStage;
+
+    if ((dataPtr[2U] == KWP_SID_NEGRESP) && (msgLen >= 3U) &&
+        (dataPtr[3U] == expectedSid) && (dataPtr[4U] == KWP_SID_RCRRP))
     {
-        if (diagStage == KWP_READDID)
+        /* Response pending: the ECU needs more time, restart the wait */
+        kwpTimeout = 0U;
+        return;
+    }
+
+    if (diagStage == KWP_REQUEST)
+    {
+        /* Pass any final reply, including negative responses, to the requester */
+        for (uint16_t i = 0U; i < msgLen; i++)
         {
-            if ((len < (4U + KWP_DID_DATA_LEN)) || (dataPtr[3U] != dataId))
-            {
-                commandStatus = KWP_ERROR;
-                return;
-            }
-            for (uint8_t i = 0U; i < KWP_DID_DATA_LEN; i++)
-            {
-                didBuffer[i] = dataPtr[4U + i];
-            }
-            resultReady = 1U;
-            diagStage = KWP_READY;
+            respBuffer[i] = dataPtr[KWP_HEADER_LEN + i];
         }
+        respLength = msgLen;
+        resultReady = 1U;
+        diagStage = KWP_READY;
         commandStatus = KWP_IDLE;
     }
-    else if ((dataPtr[2U] == KWP_SID_NEGRESP) && (len >= 5U))
+    else if (dataPtr[2] == (uint8_t)(KWP_SID_POSRESP + expectedSid))
     {
-        if ((dataPtr[3U] == (uint8_t)diagStage) && (dataPtr[4U] == KWP_SID_RCRRP))
-        {
-            return;
-        }
-        commandStatus = KWP_ERROR;
+        commandStatus = KWP_IDLE;
     }
     else
     {
@@ -441,13 +453,11 @@ static void Kwp_StartRoutine(uint8_t rid, uint16_t rEntOpt)
     }
 }
 
-static void Kwp_ReadData(uint8_t did)
+static void Kwp_SendRequest(void)
 {
-    uint8_t msg[4] = {0x00U, 0x02U, KWP_SID_RDID, did};
-
-    if (KWP_TP_OK == Kwp_SendTp(msg))
+    if (KWP_TP_OK == Kwp_SendTpLen(reqBuffer, (uint16_t)(KWP_HEADER_LEN + reqLength)))
     {
         commandStatus = KWP_INPROGRESS;
-        diagStage = KWP_READDID;
+        diagStage = KWP_REQUEST;
     }
 }
