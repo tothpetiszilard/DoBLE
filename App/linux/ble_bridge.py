@@ -5,6 +5,12 @@ import sys
 HELLO = bytes.fromhex("44 42 4c 45 01 01 00 01 00 00 01")
 PSM = 0x004F
 DISCOVERY_TIMEOUT = 35
+LE_PUBLIC_ADDRESS_TYPE = 1
+READ_ONLY_SERVICES = frozenset((0x18, 0x1A, 0x21))
+
+
+class ChannelSendError(ConnectionError):
+    pass
 
 
 def parse_request(line, bench):
@@ -51,8 +57,12 @@ class Bridge:
             raise ValueError("Unexpected data from the KW36.")
 
     def request(self, ecu, request):
-        self.channel.settimeout(35)
-        self.channel.sendall(HELLO[:4] + bytes((3, 1, ecu, len(request))) + request)
+        packet = HELLO[:4] + bytes((3, 1, ecu, len(request))) + request
+        try:
+            self.channel.settimeout(35)
+            self.channel.sendall(packet)
+        except OSError as error:
+            raise ChannelSendError(f"Could not send diagnostic request: {error}") from error
         header = self.receive(10)
         length = header[9]
         if (header[:4] != HELLO[:4] or header[4] != 0x83 or header[5] != 1
@@ -63,6 +73,9 @@ class Bridge:
         if self.input:
             raise ValueError("Unexpected extra data from the KW36.")
         return "OK " + payload.hex().upper() if length else f"STATUS {header[6]}"
+
+    def close(self):
+        self.channel.close()
 
 
 async def discover():
@@ -86,17 +99,62 @@ async def discover_with_timeout():
         raise TimeoutError("Timed out initializing Bluetooth discovery.") from None
 
 
-def main():
+def bind_le_l2cap_socket(channel):
+    channel.bind(("00:00:00:00:00:00", 0, 0, LE_PUBLIC_ADDRESS_TYPE))
+
+
+def connect_bridge():
     address, address_type = asyncio.run(discover_with_timeout())
-    with socket.socket(socket.AF_BLUETOOTH, socket.SOCK_SEQPACKET, socket.BTPROTO_L2CAP) as channel:
+    channel = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_SEQPACKET, socket.BTPROTO_L2CAP)
+    try:
+        bind_le_l2cap_socket(channel)
         channel.settimeout(25)
         channel.connect((address, PSM, 0, address_type))
         bridge = Bridge(channel)
         bridge.handshake()
+        return bridge
+    except Exception:
+        channel.close()
+        raise
+
+
+def request_with_reconnect(bridge, ecu, request):
+    try:
+        return bridge, bridge.request(ecu, request)
+    except ChannelSendError as error:
+        if request[0] not in READ_ONLY_SERVICES:
+            raise
+        bridge.close()
+        try:
+            bridge = connect_bridge()
+        except OSError as reconnect_error:
+            raise ConnectionError(
+                f"Reconnecting after an idle BLE disconnect failed: {reconnect_error}"
+            ) from reconnect_error
+        try:
+            return bridge, bridge.request(ecu, request)
+        except ChannelSendError as retry_error:
+            raise ConnectionError(
+                f"Read-only request send failed after reconnect: {retry_error}"
+            ) from retry_error
+
+
+def main():
+    bridge = None
+    stage = "Bluetooth discovery"
+    try:
+        bridge = connect_bridge()
         print("READY", flush=True)
         for line in sys.stdin:
             ecu, request = parse_request(line, "--bench" in sys.argv[1:])
-            print(bridge.request(ecu, request), flush=True)
+            stage = "diagnostic request"
+            bridge, response = request_with_reconnect(bridge, ecu, request)
+            print(response, flush=True)
+    except OSError as error:
+        raise ConnectionError(f"{stage} failed: {error}") from error
+    finally:
+        if bridge is not None:
+            bridge.close()
 
 
 if __name__ == "__main__":

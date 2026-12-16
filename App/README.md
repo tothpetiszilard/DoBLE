@@ -31,6 +31,8 @@ python App/tester.py
 ```
 
 The BlueZ service and a powered-on Bluetooth adapter must also be available.
+The KW36 accepts one connected BLE client at a time; close other BLE tools or
+testers before connecting.
 
 To record measurements, click **Start CSV logging...**, choose a new or
 existing DoBLE CSV file, and start live polling. The tester appends one row per

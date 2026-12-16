@@ -2,7 +2,11 @@ import asyncio
 import unittest
 from unittest.mock import Mock, patch
 
-from linux.ble_bridge import Bridge, HELLO, discover_with_timeout, parse_request
+from linux.ble_bridge import (
+    Bridge, ChannelSendError, HELLO, LE_PUBLIC_ADDRESS_TYPE,
+    bind_le_l2cap_socket, discover_with_timeout, parse_request,
+    request_with_reconnect,
+)
 
 
 class LinuxBridgeTests(unittest.TestCase):
@@ -14,6 +18,13 @@ class LinuxBridgeTests(unittest.TestCase):
                 patch("linux.ble_bridge.DISCOVERY_TIMEOUT", 0.001):
             with self.assertRaisesRegex(TimeoutError, "initializing Bluetooth discovery"):
                 asyncio.run(discover_with_timeout())
+
+    def test_le_credit_based_socket_mode(self):
+        channel = Mock()
+        bind_le_l2cap_socket(channel)
+        channel.bind.assert_called_once_with(
+            ("00:00:00:00:00:00", 0, 0, LE_PUBLIC_ADDRESS_TYPE)
+        )
 
     def test_request_whitelist_and_bench_clear(self):
         self.assertEqual(parse_request("07 1A 9B", False), (7, b"\x1a\x9b"))
@@ -37,6 +48,47 @@ class LinuxBridgeTests(unittest.TestCase):
         self.assertEqual(channel.sendall.call_args_list[0].args, (HELLO,))
         self.assertEqual(channel.sendall.call_args_list[1].args,
                          (bytes.fromhex("44 42 4c 45 03 01 07 02 1a 9b"),))
+
+    def test_repeated_handshake_keeps_idle_channel_valid(self):
+        channel = Mock()
+        hello_reply = HELLO[:4] + b"\x81" + HELLO[5:] + b"\x01\x00\x00\x00\x00\x00"
+        channel.recv.return_value = hello_reply
+        bridge = Bridge(channel)
+        bridge.handshake()
+        bridge.handshake()
+        self.assertEqual(channel.sendall.call_args_list, [((HELLO,), {}), ((HELLO,), {})])
+
+    def test_idle_read_reconnects_and_retries_once(self):
+        stale = Mock()
+        stale.request.side_effect = ChannelSendError("stale socket")
+        recovered = Mock()
+        recovered.request.return_value = "OK 5A9B"
+        with patch("linux.ble_bridge.connect_bridge", return_value=recovered):
+            bridge, response = request_with_reconnect(stale, 7, b"\x1a\x9b")
+        self.assertIs(bridge, recovered)
+        self.assertEqual(response, "OK 5A9B")
+        stale.close.assert_called_once_with()
+        recovered.request.assert_called_once_with(7, b"\x1a\x9b")
+
+    def test_idle_socket_timeout_error_triggers_safe_reconnect(self):
+        channel = Mock()
+        channel.settimeout.side_effect = OSError(103, "Software caused connection abort")
+        stale = Bridge(channel)
+        recovered = Mock()
+        recovered.request.return_value = "OK 5A9B"
+        with patch("linux.ble_bridge.connect_bridge", return_value=recovered):
+            bridge, response = request_with_reconnect(stale, 7, b"\x1a\x9b")
+        self.assertIs(bridge, recovered)
+        self.assertEqual(response, "OK 5A9B")
+        channel.close.assert_called_once_with()
+
+    def test_idle_clear_is_never_retried(self):
+        stale = Mock()
+        stale.request.side_effect = ChannelSendError("stale socket")
+        with patch("linux.ble_bridge.connect_bridge") as reconnect:
+            with self.assertRaises(ChannelSendError):
+                request_with_reconnect(stale, 7, b"\x14\xff\x00")
+        reconnect.assert_not_called()
 
     def test_status_and_invalid_replies(self):
         channel = Mock()
