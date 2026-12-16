@@ -14,6 +14,10 @@ from tester import (
 )
 
 
+OLDER_CLUSTER_ID = bytes.fromhex("5A9B385030393230393330462020B031313003000FA3087971BD38DD"
+                                 "4B4F4D4249494E5354522E2056444F2048323520")
+
+
 class LabelTests(unittest.TestCase):
     def test_exact_filename_precedes_verified_alias_and_wrong_variants_do_not_match(self):
         with TemporaryDirectory() as directory:
@@ -105,6 +109,13 @@ class ReplyTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "length"):
             hardware_part_number(data[:-2] + b"\xff")
 
+    def test_older_cluster_revision_flag_does_not_hide_coding_or_wsc(self):
+        data = reply_data(OLDER_CLUSTER_ID, 0x1A, 0x9B)
+        self.assertEqual(
+            vw_identity_details(data),
+            ("SW: 8P0920930F  Rev: 0110  WSC: 80093 222 69422", "0004003"),
+        )
+
     def test_dtc_report_rejects_truncated_and_negative_responses(self):
         self.assertEqual(dtc_records(positive_data(bytes.fromhex("58 01 AB CD 20"), 0x18)), [(0xABCD, 0x20)])
         self.assertEqual(dtc_records(positive_data(bytes.fromhex("58 00"), 0x18)), [])
@@ -179,8 +190,9 @@ class DemoGUI(unittest.TestCase):
                 identify(late_cluster)
                 self.assertEqual(tester.live_cards["1"][1][0].cget("text"), "Manual label")
 
-                identify(b"8P0920930Q  0090")
+                identify(OLDER_CLUSTER_ID[2:])
                 self.assertEqual(tester.live_cards["1"][1][0].cget("text"), "MY7 Speed")
+                self.assertEqual(tester.coding_button.cget("text"), "Coding: 0004003")
                 identify(b"8P0920931Z  0090")
                 self.assertEqual(tester.live_cards["1"][1][0].cget("text"), "Field 1")
                 self.assertIn("8P0920931Z", tester.label_status.get())

@@ -29,9 +29,10 @@ logging. **Stop CSV logging** or disconnecting closes the file.
 
 With live polling stopped, **Read ECU ID** also displays the software part
 number, revision, short coding and packed workshop identifiers (WSC, importer,
-equipment) when the reply matches the VW layout. **Read HW part number** uses
-a separate identification request. Unsupported ECU layouts and services may
-not return these fields.
+equipment) when the reply matches the VW layout. The decoded revision handles
+the high-bit flag found on older 8P clusters; the raw ASCII view still marks
+that byte as nonprintable. **Read HW part number** uses a separate identification
+request. Unsupported ECU layouts and services may not return these fields.
 
 Click **Coding** after reading the ECU ID to decode the current short coding
 using the selected LBL's `Cxx` records. The dialog shows the decoded values and
