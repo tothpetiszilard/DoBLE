@@ -3,6 +3,42 @@ import re
 from dataclasses import dataclass, field
 
 
+LABEL_ALIASES = {
+    "03G906021JH": ("03G-906-021-BMM", "03G-906-021-BMM-8P-Dash"),
+    "8P0920931E": ("8P0-920-xxx-17-MY8",),
+}
+# The 8P-17 redirect table distinguishes variants of 931 by suffix.
+CLUSTER_FAMILY_LABELS = {
+    "8P0920930": "8P0-920-xxx-17-MY7",
+    "8P0920932": "8P0-920-xxx-17-MY8",
+}
+
+
+def find_label_file(part, directories):
+    part = _label_key(part)
+    keys = [part]
+    keys.extend(_label_key(name) for name in LABEL_ALIASES.get(part, ()))
+    family = CLUSTER_FAMILY_LABELS.get(part[:9])
+    if family:
+        keys.append(_label_key(family))
+
+    matches = {}
+    for directory in directories:
+        if not directory.exists():
+            continue
+        for path in sorted(directory.iterdir()):
+            if path.suffix.lower() != ".lbl":
+                continue
+            key = _label_key(path.stem)
+            if key in keys and path.is_file():
+                matches.setdefault(key, path)
+    return next((matches[key] for key in keys if key in matches), None)
+
+
+def _label_key(text):
+    return re.sub(r"[-\s]", "", text).upper()
+
+
 @dataclass
 class BlockLabel:
     title: str = ""

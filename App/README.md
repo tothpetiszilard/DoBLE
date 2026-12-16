@@ -60,13 +60,20 @@ odometer digit is not available from that field. Unknown encodings are shown as
 hex. Selected blocks appear as live rows with four readings and their labels.
 The focused block's complete raw payload is available below the live display.
 
-The instrument-cluster preset loads `8P0-920-xxx-17-MY7.lbl` from the repository
-root or `LBL/` when present. For another ECU or model year, click **Load LBL...**
-and select the matching measuring-block label file. Its groups become selectable
-blocks, and the details pane pairs field names and notes with live values. LBL
-files describe the fields; the ECU's payload still determines numeric
-conversion. Adaptation, coding, and redirect-only files are not used to send
-diagnostic commands. Supply your own label files; the app does not bundle them.
+**Read ECU ID** selects an LBL by the ECU's software part number, not its
+diagnostic address. It looks in the repository root, `LBL/`, and `App/profiles/`
+for a part-number filename such as `8P0-920-932-G.lbl` (spaces, hyphens, and
+case don't matter). Known aliases are tried if there is no exact filename
+match: the 8P `930` cluster family uses MY7, while `932` and `8P0 920 931 E`
+use MY8. The 8P_Dash BMM engine (`03G 906 021 JH`) uses `03G-906-021-BMM.lbl`
+if present, otherwise the bundled [8P_Dash BMM profile](profiles/03G-906-021-BMM-8P-Dash.lbl).
+
+If there is no match, or you want a different file, use **Load LBL...**.
+A manual selection overrides the automatic match for that software part
+number during the current run. LBL groups become selectable blocks, and the
+details pane pairs field names and notes with live values. LBL files describe
+the fields; the ECU's payload still determines numeric conversion. Adaptation,
+coding, and redirect-only files are not used to send diagnostic commands.
 
 Demo mode works on any supported platform without Bluetooth:
 

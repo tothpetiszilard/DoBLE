@@ -1,0 +1,32 @@
+; DoBLE community measuring-block labels for the 8P_Dash engine profile.
+; Target: Engine ECU 01, 03G 906 021 JH (BMM). Not the Ross-Tech label file.
+; Source: 8P_Dash esp32/components/diag/enginediag.c and enginediag.h.
+; Block numbers are decimal. Field numbers are the source's zero-based offsets plus one.
+; Only mapped fields are listed. No coding, adaptation, or scaling definitions.
+
+001,0,Engine speed and injection
+001,1,Engine speed
+001,2,Injection quantity
+001,3,Injection duration
+001,4,Coolant temperature
+
+007,0,Fuel and air temperatures
+007,1,Fuel temperature
+007,3,Intake air temperature
+007,4,Coolant temperature
+
+029,0,Oil temperature
+029,1,Oil temperature
+
+062,0,Engine and air temperatures
+062,1,Engine temperature
+062,2,Cooler temperature
+062,3,Ambient temperature
+062,4,Intake air temperature
+
+067,0,Exhaust gas temperature
+067,1,Exhaust gas temperature
+
+074,0,Exhaust gas temperature and lambda
+074,2,Exhaust gas temperature
+074,3,Lambda

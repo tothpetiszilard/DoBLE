@@ -10,7 +10,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
 
-from labels import decode_coding, load_labels
+from labels import decode_coding, find_label_file, load_labels
 
 
 IDENTIFICATION = (0x1A, 0x9B)
@@ -18,7 +18,8 @@ HARDWARE_ID = (0x1A, 0x91)
 READ_DTCS = (0x18, 0x02, 0xFF, 0x00)
 CLEAR_DTCS = (0x14, 0xFF, 0x00)
 CSV_HEADER = ["timestamp_utc", "ecu_hex", "did", "field_1", "field_2", "field_3", "field_4", "payload_hex"]
-CLUSTER_LABEL = "8P0-920-xxx-17-MY7.lbl"
+APP_DIR = Path(__file__).resolve().parent
+LABEL_DIRS = (APP_DIR.parent, APP_DIR.parent / "LBL", APP_DIR / "profiles")
 ECUS = {
     "01 - Engine": (0x01, (1, 7, 29, 62, 67, 74)),
     "07 - Instrument cluster": (0x07, (1, 3, 26)),
@@ -52,19 +53,28 @@ def ascii_id(data):
     return "".join(chr(byte) if 32 <= byte <= 126 else "." for byte in data.rstrip(b"\0 "))
 
 
-def vw_identity_details(data):
-    # Verified VW short-coding layout: 12-byte part number, 4-byte revision,
-    # coding length and value, then a packed 48-bit workshop identifier.
-    if len(data) < 26 or data[16] != 3:
-        return "Part number, coding and WSC format not recognized; see ASCII ID.", ""
+def vw_software_id(data):
+    if len(data) < 16:
+        return None
     part = data[:12].strip()
     revision = data[12:16]
-    if not (9 <= len(part) <= 12 and part.isalnum() and revision.isdigit()):
+    if len(part) >= 9 and part.isalnum() and revision.isdigit():
+        return part.decode("ascii").upper(), revision.decode("ascii")
+    return None
+
+
+def vw_identity_details(data):
+    # Short coding follows the VW software ID, then a packed workshop identifier.
+    software = vw_software_id(data)
+    if software is None:
         return "Part number, coding and WSC format not recognized; see ASCII ID.", ""
+    part, revision = software
+    identity = f"SW: {part}  Rev: {revision}"
+    if len(data) < 26 or data[16] != 3:
+        return f"{identity}  (coding and WSC format not recognized)", ""
     coding = int.from_bytes(data[17:20], "big")
     shop = int.from_bytes(data[20:26], "big")
-    return (f"SW: {part.decode('ascii')}  Rev: {revision.decode('ascii')}"
-            f"  WSC: {shop & 0x1FFFF:05d} {(shop >> 17) & 0x3FF:03d} {shop >> 27:05d}", f"{coding:07d}")
+    return (f"{identity}  WSC: {shop & 0x1FFFF:05d} {(shop >> 17) & 0x3FF:03d} {shop >> 27:05d}", f"{coding:07d}")
 
 
 def hardware_part_number(data):
@@ -271,7 +281,7 @@ class Tester:
         self.payloads = {}
         self.labels = {}
         self.coding_labels = []
-        self.label_profiles = {}
+        self.manual_profiles = {}
         self.cursor = 0
         self.status = tk.StringVar(value="Disconnected")
         self.identity = tk.StringVar(value="Not read")
@@ -416,31 +426,50 @@ class Tester:
         if self.coding_labels:
             decoded = decode_coding(self.coding, self.coding_labels)
             summary = "\n".join(decoded) or "No supported short-coding masks found in this LBL."
-            path, _, _ = self.label_profiles[self.label_ecu]
-            text = f"{path.name}\n\n{summary}\n\nLBL reference:\n" + "\n".join(self.coding_labels)
+            text = f"{self.label_path.name}\n\n{summary}\n\nLBL reference:\n" + "\n".join(self.coding_labels)
         else:
             text = "No short-coding definitions loaded. Use Load LBL... with the matching ECU label file."
         report.insert("1.0", text)
         report.configure(state="disabled")
 
-    def select_profile(self):
-        self.labels = {}
-        self.coding_labels = []
-        self.label_status.set("No measurement labels loaded")
-        ecu = self.ecu.get().strip()
-        self.label_ecu = ecu
-        if ecu not in self.label_profiles and ecu in ("07", "07 - Instrument cluster"):
-            root = Path(__file__).resolve().parent.parent
-            for path in (root / CLUSTER_LABEL, root / "LBL" / CLUSTER_LABEL):
-                if path.is_file():
-                    self.load_profile(path)
-                    break
-        elif ecu in self.label_profiles:
-            path, self.labels, self.coding_labels = self.label_profiles[ecu]
-            self.label_status.set(path.name)
-    def populate_blocks(self):
+    def select_profile(self, part=None):
+        self.label_ecu = self.ecu.get().strip()
+        self.label_part = part
+        key = (self.label_ecu, part)
+        if part is not None:
+            unassigned = self.manual_profiles.pop((self.label_ecu, None), None)
+            if unassigned is not None:
+                self.manual_profiles[key] = unassigned
+        profile = self.manual_profiles.get(key)
+        if profile is not None:
+            self.apply_profile(*profile, manual=True)
+            return
+
+        self.apply_profile(None, {}, [])
+        if part is not None:
+            try:
+                path = find_label_file(part, LABEL_DIRS)
+            except OSError as error:
+                self.label_status.set(f"LBL lookup failed: {error}")
+                return
+            if path is None:
+                self.label_status.set(f"No matching LBL for {part}. Use Load LBL...")
+            else:
+                self.load_profile(path, manual=False)
+
+    def apply_profile(self, path, labels, coding, *, manual=False):
+        self.label_path, self.labels, self.coding_labels = path, labels, coding
+        if path is None:
+            self.label_status.set("Read ECU ID to match an LBL")
+        else:
+            self.label_status.set(f"{'Manual' if manual else 'Matched'}: {path.name}")
+
+    def populate_blocks(self, *, clear_results=False):
         selected = self.blocks.selection()
-        rows = {iid: self.blocks.item(iid, "values")[1:] for iid in self.blocks.get_children()}
+        rows = {
+            iid: () if clear_results else self.blocks.item(iid, "values")[1:]
+            for iid in self.blocks.get_children()
+        }
         self.blocks.delete(*self.blocks.get_children())
         defaults = ECUS.get(self.ecu.get(), (None, (1,)))[1]
         for number in sorted(set(defaults) | self.labels.keys() | {int(iid) for iid in rows}):
@@ -500,17 +529,18 @@ class Tester:
         if name and self.load_profile(Path(name)):
             self.populate_blocks()
 
-    def load_profile(self, path):
+    def load_profile(self, path, *, manual=True):
         try:
             labels, coding = load_labels(path)
         except (OSError, UnicodeError, ValueError, csv.Error) as error:
-            self.status.set(f"Could not load {path.name}: {error}")
+            self.label_status.set(f"Could not load {path.name}: {error}")
             return False
-        self.labels = labels
-        self.coding_labels = coding
-        self.label_ecu = self.ecu.get().strip()
-        self.label_profiles[self.label_ecu] = (path, labels, coding)
-        self.label_status.set(path.name)
+        if manual:
+            ecu = self.ecu.get().strip()
+            if ecu != self.label_ecu:
+                self.label_ecu, self.label_part = ecu, None
+            self.manual_profiles[(ecu, self.label_part)] = (path, labels, coding)
+        self.apply_profile(path, labels, coding, manual=manual)
         return True
 
     def show_payload(self):
@@ -657,10 +687,9 @@ class Tester:
         if self.log_file:
             self.stop_logging("CSV logging stopped on disconnect.")
         self.reset_identity()
+        self.select_profile()
         self.payloads.clear()
-        self.show_payload()
-        for iid in self.blocks.get_children():
-            self.set_block_values(iid)
+        self.populate_blocks(clear_results=True)
         self.status.set(message)
         self.update_controls()
 
@@ -806,6 +835,15 @@ class Tester:
                 self.id_details.set(summary)
                 self.set_coding(coding)
                 self.status.set("ECU ID received.")
+                software = vw_software_id(data)
+                part = software[0] if software else None
+                changed = self.label_part is not None and self.label_part != part
+                if changed:
+                    self.payloads.clear()
+                self.select_profile(part)
+                if part is None and self.label_path is None:
+                    self.label_status.set("ECU ID has no recognized part number. Use Load LBL...")
+                self.populate_blocks(clear_results=changed)
             else:
                 data = reply_data(payload, service, parameter)
                 self.payloads[str(parameter)] = data
@@ -818,6 +856,10 @@ class Tester:
                 self.identity.set("Read failed")
                 self.id_details.set("")
                 self.set_coding("")
+                if self.label_part is not None:
+                    self.payloads.clear()
+                    self.select_profile()
+                    self.populate_blocks(clear_results=True)
             elif request == HARDWARE_ID:
                 self.hardware_id.set("Hardware part number unavailable")
             elif service == 0x21:

@@ -6,7 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from labels import decode_coding, load_labels
+from labels import decode_coding, find_label_file, load_labels
 
 from tester import (
     CLEAR_DTCS, READ_DTCS, Tester, ascii_id, block_fields, decode_field, dtc_records,
@@ -15,6 +15,28 @@ from tester import (
 
 
 class LabelTests(unittest.TestCase):
+    def test_exact_filename_precedes_verified_alias_and_wrong_variants_do_not_match(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            exact = root / "8p0 920 932 g.LBL"
+            exact.touch()
+            my8 = root / "8P0-920-xxx-17-MY8.lbl"
+            my8.touch()
+            my7 = root / "8P0-920-xxx-17-MY7.lbl"
+            my7.touch()
+            bmm = root / "03G-906-021-BMM-8P-Dash.lbl"
+            bmm.touch()
+            dirs = (root, root / "missing")
+
+            self.assertEqual(find_label_file("8P0920932G", dirs), exact)
+            self.assertEqual(find_label_file("8P0920932H", dirs), my8)
+            self.assertEqual(find_label_file("8P0920931E", dirs), my8)
+            self.assertEqual(find_label_file("8P0920930Q", dirs), my7)
+            self.assertEqual(find_label_file("03G906021JH", dirs), bmm)
+            self.assertIsNone(find_label_file("03G906021JK", dirs))
+            my8.unlink()
+            self.assertIsNone(find_label_file("8P0920932H", dirs))
+
     def test_reads_legacy_measurement_labels_without_adaptation_rows(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "fixture.lbl"
@@ -125,6 +147,44 @@ class ReplyTests(unittest.TestCase):
 
 
 class DemoGUI(unittest.TestCase):
+    def test_identification_switches_labels_without_leaking_manual_override(self):
+        try:
+            root = tk.Tk()
+        except tk.TclError as error:
+            self.skipTest(f"No Tk display: {error}")
+        root.withdraw()
+        tester = Tester(root, demo=True)
+        self.addCleanup(tester.exit)
+        tester.toggle_connection()
+        tester.read_events()
+        self.assertFalse(tester.labels)
+
+        def identify(data):
+            with patch.object(tester.bridge, "send"):
+                tester.read_id()
+            tester.bridge.events.put("OK " + (b"\x5a\x9b" + data).hex())
+            tester.read_events()
+
+        with TemporaryDirectory() as directory:
+            folder = Path(directory)
+            (folder / "8P0-920-xxx-17-MY8.lbl").write_text("001,1,MY8 Speed\n", encoding="utf-8")
+            (folder / "8P0-920-xxx-17-MY7.lbl").write_text("001,1,MY7 Speed\n", encoding="utf-8")
+            manual = folder / "manual.lbl"
+            manual.write_text("001,1,Manual label\n", encoding="utf-8")
+            with patch("tester.LABEL_DIRS", (folder,)):
+                late_cluster = b"8P0920932G  0090"
+                identify(late_cluster)
+                self.assertEqual(tester.live_cards["1"][1][0].cget("text"), "MY8 Speed")
+                self.assertTrue(tester.load_profile(manual))
+                identify(late_cluster)
+                self.assertEqual(tester.live_cards["1"][1][0].cget("text"), "Manual label")
+
+                identify(b"8P0920930Q  0090")
+                self.assertEqual(tester.live_cards["1"][1][0].cget("text"), "MY7 Speed")
+                identify(b"8P0920931Z  0090")
+                self.assertEqual(tester.live_cards["1"][1][0].cget("text"), "Field 1")
+                self.assertIn("8P0920931Z", tester.label_status.get())
+
     def test_csv_logs_fresh_selected_replies_and_appends_on_restart(self):
         try:
             root = tk.Tk()
