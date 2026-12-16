@@ -4,12 +4,34 @@ from unittest.mock import Mock, patch
 
 from linux.ble_bridge import (
     Bridge, ChannelSendError, HELLO, LE_PUBLIC_ADDRESS_TYPE,
-    bind_le_l2cap_socket, discover_with_timeout, parse_request,
-    request_with_reconnect,
+    bind_le_l2cap_socket, discover, discover_with_timeout, ensure_bonded,
+    parse_request, request_with_reconnect,
 )
 
 
 class LinuxBridgeTests(unittest.TestCase):
+    def test_ensure_bonded_skips_when_already_bonded(self):
+        self.assertIsNone(
+            asyncio.run(ensure_bonded("/org/bluez/hci0/dev_00", {"Paired": True, "Bonded": True}))
+        )
+        self.assertIsNone(asyncio.run(ensure_bonded(None, {})))
+
+    def test_discover_reuses_connected_bluez_device(self):
+        async def connected(_name):
+            return ("/org/bluez/hci0/dev_00", {
+                "Address": "00:60:37:33:AE:DB",
+                "AddressType": "public",
+                "Paired": True,
+                "Bonded": True,
+                "Connected": True,
+            })
+
+        fake_bleak = Mock()
+        with patch.dict("sys.modules", {"bleak": fake_bleak}), \
+                patch("linux.ble_bridge.find_connected_device", connected):
+            self.assertEqual(asyncio.run(discover()), ("00:60:37:33:AE:DB", 1))
+        fake_bleak.BleakScanner.find_device_by_name.assert_not_called()
+
     def test_discovery_startup_timeout(self):
         async def wait_forever():
             await asyncio.Future()

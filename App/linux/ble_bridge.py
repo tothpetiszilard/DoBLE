@@ -1,4 +1,5 @@
 import asyncio
+import os
 import socket
 import sys
 
@@ -6,6 +7,7 @@ HELLO = bytes.fromhex("44 42 4c 45 01 01 00 01 00 00 01")
 PSM = 0x004F
 DISCOVERY_TIMEOUT = 35
 LE_PUBLIC_ADDRESS_TYPE = 1
+KW36_PASSKEY = 999999
 READ_ONLY_SERVICES = frozenset((0x18, 0x1A, 0x21))
 
 
@@ -78,15 +80,124 @@ class Bridge:
         self.channel.close()
 
 
+async def ensure_bonded(device_path, props):
+    if not device_path or (props.get("Paired") and props.get("Bonded")):
+        return
+    from dbus_fast import BusType, Message, MessageType
+    from dbus_fast.aio import MessageBus
+    from dbus_fast.service import ServiceInterface, method
+
+    class PairingAgent(ServiceInterface):
+        def __init__(self):
+            super().__init__("org.bluez.Agent1")
+
+        @method()
+        def Release(self):
+            pass
+
+        @method()
+        def RequestPasskey(self, device: "o") -> "u":
+            return KW36_PASSKEY
+
+        @method()
+        def RequestConfirmation(self, device: "o", passkey: "u"):
+            pass
+
+        @method()
+        def AuthorizeService(self, device: "o", uuid: "s"):
+            pass
+
+        @method()
+        def Cancel(self):
+            pass
+
+    agent_path = f"/doble/agent/{os.getpid()}"
+    bus = await MessageBus(bus_type=BusType.SYSTEM).connect()
+    bus.export(agent_path, PairingAgent())
+    registered = False
+    try:
+        reg = await bus.call(Message(
+            destination="org.bluez", path="/org/bluez",
+            interface="org.bluez.AgentManager1", member="RegisterAgent",
+            signature="os", body=[agent_path, "KeyboardOnly"],
+        ))
+        if reg.message_type == MessageType.ERROR:
+            raise ConnectionError(f"Could not register BlueZ pairing agent: {reg.error_name}")
+        registered = True
+        await bus.call(Message(
+            destination="org.bluez", path="/org/bluez",
+            interface="org.bluez.AgentManager1", member="RequestDefaultAgent",
+            signature="o", body=[agent_path],
+        ))
+        pair = await bus.call(Message(
+            destination="org.bluez", path=device_path,
+            interface="org.bluez.Device1", member="Pair",
+        ))
+        if pair.message_type == MessageType.ERROR and pair.error_name != "org.bluez.Error.AlreadyExists":
+            raise ConnectionError(f"BLE pairing failed: {pair.error_name}")
+        await bus.call(Message(
+            destination="org.bluez", path=device_path,
+            interface="org.bluez.Device1", member="Disconnect",
+        ))
+        await asyncio.sleep(0.3)
+    finally:
+        if registered:
+            try:
+                await bus.call(Message(
+                    destination="org.bluez", path="/org/bluez",
+                    interface="org.bluez.AgentManager1", member="UnregisterAgent",
+                    signature="o", body=[agent_path],
+                ))
+            except Exception:
+                pass
+        bus.disconnect()
+
+
+async def find_connected_device(name="KW36_DOBLE"):
+    from dbus_fast import BusType, Message, MessageType
+    from dbus_fast.aio import MessageBus
+
+    bus = await MessageBus(bus_type=BusType.SYSTEM).connect()
+    try:
+        reply = await bus.call(Message(
+            destination="org.bluez", path="/",
+            interface="org.freedesktop.DBus.ObjectManager",
+            member="GetManagedObjects",
+        ))
+        if reply.message_type == MessageType.ERROR or not reply.body:
+            return None
+        for path, interfaces in reply.body[0].items():
+            device = interfaces.get("org.bluez.Device1")
+            if not device:
+                continue
+            props = {key: value.value for key, value in device.items()}
+            if props.get("Name") == name or props.get("Alias") == name:
+                if props.get("Connected"):
+                    return path, props
+        return None
+    finally:
+        bus.disconnect()
+
+
 async def discover():
     try:
         from bleak import BleakScanner
     except ImportError:
         raise RuntimeError("Bleak is required. Install it with: python3 -m pip install bleak") from None
+    connected = await find_connected_device("KW36_DOBLE")
+    if connected is not None:
+        path, props = connected
+        await ensure_bonded(path, props)
+        address = props.get("Address")
+        if address:
+            address_type = props.get("AddressType", "public")
+            return address, 2 if address_type == "random" else 1
     device = await BleakScanner.find_device_by_name("KW36_DOBLE", timeout=25)
     if device is None:
         raise TimeoutError("Timed out finding KW36_DOBLE.")
-    address_type = device.details.get("props", {}).get("AddressType", "public")
+    props = device.details.get("props", {})
+    await ensure_bonded(device.details.get("path"), props)
+    address_type = props.get("AddressType", "public")
     return device.address, 2 if address_type == "random" else 1
 
 
