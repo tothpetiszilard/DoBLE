@@ -5,6 +5,8 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
+#define VWTP_CLOSE_TX_RETRIES (2000U)
+
 static void VwTp_HandleTx(VwTp_ChannelType * const chPtr);
 static void VwTp_HandleTxTimeout(VwTp_ChannelType * const chPtr);
 static void VwTp_HandleRx(VwTp_ChannelType * chPtr,uint8_t dlc,uint8_t * dataPtr);
@@ -270,7 +272,10 @@ void VwTp_Disconnect(uint8_t chId)
     if (chId < (sizeof(vwtp_channels)/sizeof(vwtp_channels[0])))
     {
         chPtr = &vwtp_channels[chId];
-        VwTp_sendClose(chPtr);
+        if ((VWTP_CONNECT != chPtr->txState) || (VWTP_CONNECT != chPtr->rxState))
+        {
+            VwTp_sendClose(chPtr);
+        }
     }
 }
 
@@ -554,7 +559,15 @@ static void VwTp_sendClose(VwTp_ChannelType * const chPtr)
     chPtr->txState = VWTP_CONNECT;
     chPtr->txFlags.ack = 0;
     xTaskResumeAll(); // End of critical section, interrupts enabled
-    txStatus = VwTp_DebugSend(chPtr->cfg.txId, sizeof(tpClose), tpClose);
+    // TX mailbox may still be busy with the previous frame; retry for a bounded time
+    for (uint16_t retry = 0U; retry < VWTP_CLOSE_TX_RETRIES; retry++)
+    {
+        txStatus = VwTp_DebugSend(chPtr->cfg.txId, sizeof(tpClose), tpClose);
+        if (kStatus_Fail != txStatus)
+        {
+            break;
+        }
+    }
     g_diagDebug.lastCloseTxStatus = (int32_t)txStatus;
     // Reset diagnostics
     if (VWTP_DIAG == chPtr->cfg.mode)

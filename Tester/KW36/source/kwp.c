@@ -72,10 +72,7 @@ Kwp_ReturnType Kwp_Init(void)
 
 Kwp_ReturnType Kwp_DeInit(void)
 {
-    uint8_t disconnect = 0U;
-
     taskENTER_CRITICAL();
-    disconnect = (active != 0U) || (commandStatus != KWP_IDLE) || (diagStage != KWP_CONNECT);
     connectionRequested = 0U;
     requestQueued = 0U;
     requestFailed = 0U;
@@ -87,10 +84,8 @@ Kwp_ReturnType Kwp_DeInit(void)
     retry = 0U;
     taskEXIT_CRITICAL();
 
-    if (disconnect != 0U)
-    {
-        Kwp_DisconnectTp();
-    }
+    // VWTP decides from its own channel state whether a close is needed
+    Kwp_DisconnectTp();
     return KWP_OK;
 }
 

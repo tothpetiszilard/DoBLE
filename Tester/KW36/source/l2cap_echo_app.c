@@ -410,6 +410,9 @@ static void BleApp_ConnectionCallback (deviceId_t peerDeviceId, gapConnectionEve
             mPeerDeviceId = gInvalidDeviceId_c;
             (void)Bas_Unsubscribe(&basServiceConfig, peerDeviceId);
 
+            /* Close the VWTP channel and release CAN diagnostics */
+            L2capEcho_Disconnect();
+
             /* UI */
             LED_StopFlashingAllLeds();
             Led1Flashing();
