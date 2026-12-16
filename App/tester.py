@@ -39,23 +39,109 @@ def ascii_id(data):
     return "".join(chr(byte) if 32 <= byte <= 126 else "." for byte in data.rstrip(b"\0 "))
 
 
+NUMERIC_FORMATS = {
+    1: (lambda a, b: int(a * b / 5), 0, "rpm"),
+    2: (lambda a, b: a * b * 0.002, 1, "%"),
+    3: (lambda a, b: a * b * 0.002, 1, "deg"),
+    4: (lambda a, b: int(abs(b - 127) * a / 100), 0, ""),
+    5: (lambda a, b: int(a * (b - 100) / 10), 0, "\N{DEGREE SIGN}C"),
+    6: (lambda a, b: a * b * 0.001, 2, "V"),
+    7: (lambda a, b: int(a * b / 100), 0, "km/h"),
+    8: (lambda a, b: a * b * 0.1, 1, ""),
+    9: (lambda a, b: (b - 127) * 0.02 * a, 1, "deg"),
+    11: (lambda a, b: 1 + a * (b - 128) * 0.0001, 1, ""),
+    12: (lambda a, b: a * b * 0.001, 2, "ohm"),
+    13: (lambda a, b: (b - 127) * 0.001 * a, 1, "mm"),
+    14: (lambda a, b: a * b * 0.005, 1, "bar"),
+    15: (lambda a, b: a * b * 0.01, 2, "ms"),
+    18: (lambda a, b: int(a * b / 25), 0, "mbar"),
+    19: (lambda a, b: a * b * 0.01, 2, "l"),
+    20: (lambda a, b: a * (b - 128) / 128, 2, "%"),
+    21: (lambda a, b: a * b * 0.001, 2, "V"),
+    22: (lambda a, b: a * b * 0.001, 2, "ms"),
+    23: (lambda a, b: b / 256 * a, 1, "%"),
+    24: (lambda a, b: a * b * 0.001, 2, "A"),
+    25: (lambda a, b: a / 182 + 1.421 * b, 2, "g/s"),
+    26: (lambda a, b: b - a, 0, "\N{DEGREE SIGN}C"),
+    27: (lambda a, b: abs(b - 128) * 0.01 * a, 1, ""),
+    28: (lambda a, b: b - a, 0, ""),
+    30: (lambda a, b: b / 12 * a, 1, "deg k/w"),
+    31: (lambda a, b: b / 2560 * a, 1, "\N{DEGREE SIGN}C"),
+    33: (lambda a, b: 100 * b if a == 0 else int(100 * b / a), 0, "%"),
+    34: (lambda a, b: (b - 128) * 0.01 * a, 1, "kW"),
+    35: (lambda a, b: a * b * 0.01, 1, "l/h"),
+    36: (lambda a, b: (a * 256 + b) * 10, 0, "km"),
+    38: (lambda a, b: (b - 128) * 0.001 * a, 1, "deg k/w"),
+    39: (lambda a, b: b / 256 * a, 1, "mg/h"),
+    43: (lambda a, b: b * 0.1 + 25.5 * a, 2, "V"),
+    45: (lambda a, b: a * b / 1000, 3, ""),
+    46: (lambda a, b: (a * b - 3200) * 0.0027, 1, "deg k/w"),
+    47: (lambda a, b: (b - 128) * a, 0, "ms"),
+    48: (lambda a, b: a * 256 + b, 0, ""),
+    49: (lambda a, b: b / 4 * a * 0.1, 1, "mg/h"),
+    50: (lambda a, b: (b - 128) / (0.01 * a) if a else (b - 128) / 0.01, 1, "mbar"),
+    51: (lambda a, b: (b - 128) / 255 * a, 1, "mg/h"),
+    52: (lambda a, b: int(a * b / 50 - a), 0, "Nm"),
+    53: (lambda a, b: (b - 128) * 1.4222 + a * 0.006, 1, "g/s"),
+    54: (lambda a, b: a * 256 + b, 0, "count"),
+    55: (lambda a, b: a * b / 200, 1, "s"),
+    56: (lambda a, b: a * 256 + b, 0, "WSC"),
+    59: (lambda a, b: (a * 256 + b) / 32768, 2, ""),
+    60: (lambda a, b: (a * 256 + b) * 0.01, 1, "sec"),
+    61: (lambda a, b: (b - 128) / a if a else b - 128, 2, ""),
+    62: (lambda a, b: a * b * 0.256, 1, "S"),
+    64: (lambda a, b: a + b, 0, "ohm"),
+    65: (lambda a, b: 0.01 * a * (b - 127), 2, "mm"),
+    66: (lambda a, b: a * b / 511.12, 2, "V"),
+    67: (lambda a, b: 640 * a + 2.5 * b, 1, "deg"),
+    68: (lambda a, b: (256 * a + b) / 7.365, 2, "deg/s"),
+    69: (lambda a, b: (256 * a + b) * 0.3254, 2, "bar"),
+    70: (lambda a, b: (256 * a + b) * 0.192, 2, "m/s^2"),
+}
+STATE_VALUES = {
+    0x00: "-",
+    0x02: "ADP OK",
+    0x05: "Idle",
+    0x06: "Partial thr",
+    0x07: "WOT",
+    0x08: "Enrichment",
+    0x09: "Deceleration",
+    0x0E: "A/C low",
+    0x10: "Compr. OFF",
+    0xD6: "Htg. S1 0xD6",
+    0xD7: "Htg. S1 0xD7",
+    0xD9: "Htg. S2 0xD9",
+    0xEB: "Test OFF",
+}
+
+
+def decode_field(kind, a, b):
+    if kind == 10:
+        return "COLD" if b == 0 else "WARM"
+    if kind == 16:
+        return "".join("1" if b & mask else "0" if a & mask else "X"
+                       for mask in (128, 64, 32, 16, 8, 4, 2, 1))
+    if kind == 17:
+        return bytes((a, b)).decode("latin-1")
+    if kind == 37:
+        return STATE_VALUES.get(b, f"0x{b:02x}")
+    if kind == 44:
+        return f"{a}:{b:02d}"
+    if kind == 63:
+        return bytes((a, b)).decode("latin-1") + "?"
+    if kind in NUMERIC_FORMATS:
+        formula, precision, unit = NUMERIC_FORMATS[kind]
+        value = f"{formula(a, b):.{precision}f}"
+        return f"{value} {unit}" if unit else value
+    return f"Hex {kind:02X} {a:02X} {b:02X}"
+
+
 def block_fields(data):
     data = data[:12]
-    formats = {
-        1: (1 / 5, 0, "rpm"),
-        5: (1 / 10, 100, "\N{DEGREE SIGN}C"),
-        7: (1 / 100, 0, "km/h"),
-        19: (1 / 100, 0, "L"),
-    }
-    fields = []
-    for kind, a, b in zip(data[::3], data[1::3], data[2::3]):
-        if kind in formats:
-            scale, offset, unit = formats[kind]
-            fields.append(f"{a * (b - offset) * scale:.2f} {unit}")
-        elif kind == 44:
-            fields.append(f"{a:02d}:{b:02d}")
-        else:
-            fields.append(f"Hex {kind:02X} {a:02X} {b:02X}")
+    fields = [
+        decode_field(kind, a, b)
+        for kind, a, b in zip(data[::3], data[1::3], data[2::3])
+    ]
     return tuple(fields + [""] * (4 - len(fields)))
 
 

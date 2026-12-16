@@ -22,10 +22,12 @@ Use **Add block** to enter another block number in decimal.
 
 The Engine (`01`) and Instrument Cluster (`07`) presets and suggested
 blocks are based on the 8P bench setup. Other ECUs may not support all
-blocks. The tester decodes common RPM, temperature, speed, and fuel volume
-fields; unknown encodings are shown as hex without guessing at units. Selected
-blocks appear as live rows with four readings and their labels. The focused
-block's complete raw payload is available below the live display.
+blocks. The tester decodes KWP measurement fields, including numeric values,
+status/bit fields, and text pairs. Time values use `h:mm` (for example, `2:05`).
+Mileage fields of type `0x24` report distance in 10 km steps, so the final
+odometer digit is not available from that field. Unknown encodings are shown as
+hex. Selected blocks appear as live rows with four readings and their labels.
+The focused block's complete raw payload is available below the live display.
 
 The instrument-cluster preset loads `8P0-920-xxx-17-MY7.lbl` from the repository
 root or `LBL/` when present. For another ECU or model year, click **Load LBL...**
