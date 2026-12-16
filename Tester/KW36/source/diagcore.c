@@ -7,9 +7,19 @@
 #include "fsl_os_abstraction.h"
 #include "fsl_os_abstraction_free_rtos.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 
-#define DIAG_REQUEST_TIMEOUT  (600U)
+#define DIAG_FAST_CYCLE_MS          (5U)
+#define DIAG_SLOW_CYCLE_DIV         (10U)
+#define DIAG_REQUEST_TIMEOUT        (600U) /* 600 * 50 ms = 30 s */
+#define DIAG_TX_FLUSH_TIMEOUT_MS    (5U)
+#define DIAG_DEINIT_WAIT_TIMEOUT_MS (10U)
+#define DIAG_TASK_STACK_WORDS       (256U)
+
+#define DIAG_EVT_CAN_RX             (1UL << 0)
+#define DIAG_EVT_REQ_START          (1UL << 1)
+#define DIAG_EVT_DEINIT             (1UL << 2)
 
 typedef enum
 {
@@ -19,114 +29,109 @@ typedef enum
 } Diag_State;
 
 static TaskHandle_t diagTaskHandle = NULL;
+static SemaphoreHandle_t deinitDoneSem = NULL;
 static volatile Diag_State state = DIAG_IDLE;
+static volatile bool canActive = false;
+static volatile bool deinitRequested = false;
 static uint8_t actualEcuId = 0U;
 static uint8_t actualDid = 0U;
 static uint16_t requestTicks = 0U;
 static Diag_CallbackType *callback = NULL;
 
+#if (DIAG_DEBUG_ENABLE != 0)
 volatile diagDebugState_t g_diagDebug;
+#endif
 
-static void Diag_ProcessRequest(void);
+static void Diag_DrainCanRx(void);
+static void Diag_ProcessImmediate(void);
+static void Diag_AdvanceRequest(void);
+static void Diag_TickRequestTimeout(void);
+static void Diag_ReleaseCan(void);
 static void Diag_Complete(uint8_t status, const uint8_t *dataPtr, uint8_t dataLength);
 
 Diag_ReturnType Diag_ReqDid(uint8_t ecuId, uint8_t did)
 {
-    bool startTask = (diagTaskHandle == NULL);
-
-    if (state != DIAG_IDLE)
-    {
-        return DIAG_BUSY;
-    }
-
-    if (startTask)
-    {
-        if ((VwTp_Init() != VWTP_OK) || (Kwp_Init() != KWP_OK))
-        {
-            return DIAG_ERR;
-        }
-    }
-
-    if (CAN_ConfigureForDiagnostics() != kStatus_Success)
-    {
-        return DIAG_CAN_ERROR;
-    }
-
-    g_diagDebug.requestCount++;
-    g_diagDebug.rxFrameCount = 0U;
-    g_diagDebug.canErrorCount = 0U;
-    g_diagDebug.connectRequestCount = 0U;
-    g_diagDebug.connectResponseCount = 0U;
-    g_diagDebug.tpParamsAttemptCount = 0U;
-    g_diagDebug.tpParamsTxSuccessCount = 0U;
-    g_diagDebug.closeCount = 0U;
-    g_diagDebug.lastCloseAtRxCount = 0U;
-    g_diagDebug.lastRequestEcuId = ecuId;
-    g_diagDebug.lastRequestDid = did;
-    g_diagDebug.lastRxId = 0U;
-    g_diagDebug.lastRxLength = 0U;
-    g_diagDebug.lastConnectResponseId = 0U;
-    g_diagDebug.lastConnectResponseLength = 0U;
-    g_diagDebug.lastConnectStatus = 0U;
-    g_diagDebug.negotiatedRxId = 0U;
-    g_diagDebug.negotiatedTxId = 0U;
-    g_diagDebug.lastTxId = 0U;
-    g_diagDebug.lastTxLength = 0U;
-    g_diagDebug.lastTxStatus = 0;
-    g_diagDebug.lastCloseRxId = 0U;
-    g_diagDebug.lastCloseTxId = 0U;
-    g_diagDebug.lastCloseTxStatus = 0;
-    g_diagDebug.lastTpParamsTxStatus = 0;
-    for (uint8_t i = 0U; i < sizeof(g_diagDebug.lastRxData); i++)
-    {
-        g_diagDebug.lastRxData[i] = 0U;
-        g_diagDebug.lastConnectResponse[i] = 0U;
-        g_diagDebug.lastTxData[i] = 0U;
-    }
+    bool startTask = false;
+    bool configureCan = false;
 
     taskENTER_CRITICAL();
-    if ((state != DIAG_IDLE) || (NULL == callback))
+    if (NULL == callback)
     {
         taskEXIT_CRITICAL();
-        return (NULL == callback) ? DIAG_ERR : DIAG_BUSY;
+        return DIAG_ERR;
+    }
+    if (state != DIAG_IDLE)
+    {
+        taskEXIT_CRITICAL();
+        return DIAG_BUSY;
     }
     actualEcuId = ecuId;
     actualDid = did;
     requestTicks = 0U;
     state = DIAG_REQUEST;
+    startTask = (diagTaskHandle == NULL);
+    configureCan = !canActive;
     taskEXIT_CRITICAL();
 
     if (startTask)
     {
-        if (KWP_ERR == Kwp_RequestData(ecuId, did))
+        if ((VwTp_Init() != VWTP_OK) || (Kwp_Init() != KWP_OK))
         {
             taskENTER_CRITICAL();
             state = DIAG_IDLE;
-            requestTicks = 0U;
             taskEXIT_CRITICAL();
-            CAN_ReleaseDiagnostics();
             return DIAG_ERR;
         }
 
+        if (deinitDoneSem == NULL)
+        {
+            deinitDoneSem = xSemaphoreCreateBinary();
+            if (deinitDoneSem == NULL)
+            {
+                taskENTER_CRITICAL();
+                state = DIAG_IDLE;
+                taskEXIT_CRITICAL();
+                return DIAG_ERR;
+            }
+        }
+    }
+
+    if (configureCan)
+    {
+        if (CAN_ConfigureForDiagnostics() != kStatus_Success)
+        {
+            taskENTER_CRITICAL();
+            state = DIAG_IDLE;
+            taskEXIT_CRITICAL();
+            return DIAG_CAN_ERROR;
+        }
+    }
+
+    if (startTask)
+    {
         if (pdPASS != xTaskCreate(Diag_Cyclic,
                                   "DiagCore",
-                                  256U,
+                                  DIAG_TASK_STACK_WORDS,
                                   NULL,
-                                  PRIORITY_OSA_TO_RTOS(OSA_PRIORITY_BELOW_NORMAL),
+                                  PRIORITY_OSA_TO_RTOS(gDiagTaskPriority_c),
                                   &diagTaskHandle))
         {
             diagTaskHandle = NULL;
             taskENTER_CRITICAL();
             state = DIAG_IDLE;
-            requestTicks = 0U;
             taskEXIT_CRITICAL();
-            Kwp_CancelRequest();
-            CAN_ReleaseDiagnostics();
+            if (configureCan)
+            {
+                CAN_ReleaseDiagnostics();
+            }
             return DIAG_ERR;
         }
-
-        Kwp_Cyclic(NULL);
     }
+
+    DIAG_DBG_RESET_REQUEST(ecuId, did);
+    CAN_SetDiagnosticNotifyTask(diagTaskHandle, DIAG_EVT_CAN_RX);
+    canActive = true;
+    (void)xTaskNotify(diagTaskHandle, DIAG_EVT_REQ_START, eSetBits);
 
     return DIAG_OK;
 }
@@ -134,82 +139,134 @@ Diag_ReturnType Diag_ReqDid(uint8_t ecuId, uint8_t did)
 void Diag_Cyclic(void *pvParameters)
 {
     uint8_t slowCycleCount = 0U;
-    const TickType_t cycleTicks = pdMS_TO_TICKS(5U);
+    const TickType_t cycleTicks = pdMS_TO_TICKS(DIAG_FAST_CYCLE_MS);
     TickType_t lastCycleTime = xTaskGetTickCount();
-    canRxFrame_t frame;
-    bool hasFrame;
-    status_t canStatus;
+    uint32_t events = 0U;
     (void)pvParameters;
 
     for (;;)
     {
-        const TickType_t now = xTaskGetTickCount();
-        const TickType_t elapsed = now - lastCycleTime;
-        const TickType_t waitTicks = (elapsed < cycleTicks) ? (cycleTicks - elapsed) : 0U;
+        if (!canActive && !deinitRequested)
+        {
+            (void)xTaskNotifyWait(0U, 0xFFFFFFFFUL, &events, portMAX_DELAY);
+            lastCycleTime = xTaskGetTickCount();
+            slowCycleCount = 0U;
+        }
+        else
+        {
+            const TickType_t now = xTaskGetTickCount();
+            const TickType_t elapsed = now - lastCycleTime;
+            const TickType_t waitTicks = (elapsed < cycleTicks) ? (cycleTicks - elapsed) : 0U;
 
-        canStatus = CAN_WaitReadDiagnosticFrame(&frame,
-                                                waitTicks * portTICK_PERIOD_MS,
-                                                &hasFrame);
-        if (canStatus != kStatus_Success)
-        {
-            g_diagDebug.canErrorCount++;
-            if (state != DIAG_IDLE)
-            {
-                Kwp_CancelRequest();
-                CAN_ReleaseDiagnostics();
-                Diag_Complete(DIAG_STATUS_CAN, NULL, 0U);
-            }
-        }
-        else if (hasFrame && ((frame.flags & CAN_RX_FLAG_OVERRUN) != 0U))
-        {
-            g_diagDebug.canErrorCount++;
-            if (state != DIAG_IDLE)
-            {
-                Kwp_CancelRequest();
-                CAN_ReleaseDiagnostics();
-                Diag_Complete(DIAG_STATUS_CAN, NULL, 0U);
-            }
-        }
-        else if (hasFrame && (frame.length > 0U))
-        {
-            g_diagDebug.rxFrameCount++;
-            g_diagDebug.lastRxId = (uint16_t)frame.identifier;
-            g_diagDebug.lastRxLength = frame.length;
-            for (uint8_t i = 0U; i < sizeof(g_diagDebug.lastRxData); i++)
-            {
-                g_diagDebug.lastRxData[i] = (i < frame.length) ? frame.data[i] : 0U;
-            }
-            VwTp_Receive((uint16_t)frame.identifier, frame.length, frame.data);
+            (void)xTaskNotifyWait(0U, 0xFFFFFFFFUL, &events, waitTicks);
         }
 
-        if ((xTaskGetTickCount() - lastCycleTime) >= cycleTicks)
+        if (deinitRequested || ((events & DIAG_EVT_DEINIT) != 0U))
+        {
+            deinitRequested = false;
+            (void)Kwp_DeInit();
+            (void)CAN_FlushDiagnosticTx(DIAG_TX_FLUSH_TIMEOUT_MS);
+            Diag_ReleaseCan();
+            if (deinitDoneSem != NULL)
+            {
+                (void)xSemaphoreGive(deinitDoneSem);
+            }
+            continue;
+        }
+
+        if (!canActive)
+        {
+            continue;
+        }
+
+        /* Drain incoming CAN frames and advance protocol state immediately */
+        Diag_DrainCanRx();
+        if (canActive)
+        {
+            Diag_ProcessImmediate();
+        }
+
+        /* Periodic 5 ms (VWTP) and 50 ms (KWP/Diag) timeout ticks */
+        if (canActive && ((xTaskGetTickCount() - lastCycleTime) >= cycleTicks))
         {
             lastCycleTime = xTaskGetTickCount();
-            VwTp_Cyclic(NULL);
-            if (++slowCycleCount >= 10U)
+            VwTp_Tick();
+            if (++slowCycleCount >= DIAG_SLOW_CYCLE_DIV)
             {
                 slowCycleCount = 0U;
-                Kwp_Cyclic(NULL);
-                Diag_ProcessRequest();
+                Kwp_Tick();
+                Diag_TickRequestTimeout();
             }
+            Diag_ProcessImmediate();
         }
     }
 }
 
-static void Diag_ProcessRequest(void)
+static void Diag_DrainCanRx(void)
+{
+    canRxFrame_t frame;
+    bool hasFrame = false;
+
+    for (;;)
+    {
+        status_t canStatus = CAN_PopDiagnosticFrame(&frame, &hasFrame);
+
+        if (canStatus != kStatus_Success)
+        {
+            DIAG_DBG_INC(canErrorCount);
+            if (state != DIAG_IDLE)
+            {
+                Kwp_CancelRequest();
+                (void)CAN_FlushDiagnosticTx(DIAG_TX_FLUSH_TIMEOUT_MS);
+                Diag_ReleaseCan();
+                Diag_Complete(DIAG_STATUS_CAN, NULL, 0U);
+            }
+            return;
+        }
+
+        if (!hasFrame)
+        {
+            return;
+        }
+
+        if ((frame.flags & CAN_RX_FLAG_OVERRUN) != 0U)
+        {
+            DIAG_DBG_INC(canErrorCount);
+            if (state != DIAG_IDLE)
+            {
+                Kwp_CancelRequest();
+                (void)CAN_FlushDiagnosticTx(DIAG_TX_FLUSH_TIMEOUT_MS);
+                Diag_ReleaseCan();
+                Diag_Complete(DIAG_STATUS_CAN, NULL, 0U);
+            }
+            return;
+        }
+
+        if (frame.length > 0U)
+        {
+            DIAG_DBG_RECORD_RX(frame.identifier, frame.length, frame.data);
+            VwTp_Receive((uint16_t)frame.identifier, frame.length, frame.data);
+            VwTp_Process();
+        }
+    }
+}
+
+static void Diag_ProcessImmediate(void)
+{
+    VwTp_Process();
+    Diag_AdvanceRequest();
+    Kwp_Process();
+    VwTp_Process();
+    Diag_AdvanceRequest();
+}
+
+static void Diag_AdvanceRequest(void)
 {
     uint8_t dataBuffer[12U];
     Kwp_ReturnType result;
 
     if (state == DIAG_IDLE)
     {
-        return;
-    }
-
-    if (++requestTicks >= DIAG_REQUEST_TIMEOUT)
-    {
-        Kwp_CancelRequest();
-        Diag_Complete(DIAG_STATUS_TIMEOUT, NULL, 0U);
         return;
     }
 
@@ -223,13 +280,16 @@ static void Diag_ProcessRequest(void)
         else if (result == KWP_ERR)
         {
             Diag_Complete(DIAG_STATUS_ECU, NULL, 0U);
+            return;
         }
         else if (KWP_ERR == Kwp_GetDataFromECU(dataBuffer))
         {
             Diag_Complete(DIAG_STATUS_ECU, NULL, 0U);
+            return;
         }
     }
-    else if (state == DIAG_READ)
+
+    if (state == DIAG_READ)
     {
         result = Kwp_GetDataFromECU(dataBuffer);
         if (result == KWP_OK)
@@ -243,17 +303,25 @@ static void Diag_ProcessRequest(void)
     }
 }
 
+static void Diag_TickRequestTimeout(void)
+{
+    if (state == DIAG_IDLE)
+    {
+        return;
+    }
+
+    if (++requestTicks >= DIAG_REQUEST_TIMEOUT)
+    {
+        Kwp_CancelRequest();
+        Diag_Complete(DIAG_STATUS_TIMEOUT, NULL, 0U);
+    }
+}
+
 Diag_ReturnType Diag_Init(Diag_CallbackType *cb)
 {
     if (NULL == cb)
     {
         return DIAG_ERR;
-    }
-
-    if (diagTaskHandle != NULL)
-    {
-        callback = cb;
-        return DIAG_OK;
     }
 
     callback = cb;
@@ -262,14 +330,42 @@ Diag_ReturnType Diag_Init(Diag_CallbackType *cb)
 
 Diag_ReturnType Diag_DeInit(void)
 {
+    bool waitForTask = false;
+
     taskENTER_CRITICAL();
     state = DIAG_IDLE;
     requestTicks = 0U;
+    if ((diagTaskHandle != NULL) && canActive)
+    {
+        deinitRequested = true;
+        waitForTask = true;
+    }
     taskEXIT_CRITICAL();
 
-    (void)Kwp_DeInit();
-    CAN_ReleaseDiagnostics();
+    if (waitForTask)
+    {
+        if (deinitDoneSem != NULL)
+        {
+            (void)xSemaphoreTake(deinitDoneSem, 0U);
+        }
+        (void)xTaskNotify(diagTaskHandle, DIAG_EVT_DEINIT, eSetBits);
+        if (deinitDoneSem != NULL)
+        {
+            (void)xSemaphoreTake(deinitDoneSem, pdMS_TO_TICKS(DIAG_DEINIT_WAIT_TIMEOUT_MS));
+        }
+    }
+    else
+    {
+        CAN_ReleaseDiagnostics();
+    }
+
     return DIAG_OK;
+}
+
+static void Diag_ReleaseCan(void)
+{
+    canActive = false;
+    CAN_ReleaseDiagnostics();
 }
 
 static void Diag_Complete(uint8_t status, const uint8_t *dataPtr, uint8_t dataLength)

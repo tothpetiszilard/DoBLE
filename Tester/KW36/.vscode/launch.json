@@ -2,7 +2,7 @@
     "configurations": [
     {
         "cwd": "${workspaceFolder}",
-        "executable": "./Debug/frdmkw36_wireless_examples_bluetooth_otac_l2cap_freertos.axf",
+        "executable": "./Debug/kw36_doble_tester.axf",
         "name": "pyOCD Cortex Debug",
         "armToolchainPath": "/Applications/MCUXpressoIDE_25.6.136/ide/plugins/com.nxp.mcuxpresso.tools.macosx_25.6.0.202501151204/tools/bin",
         "device": "kw36z4",

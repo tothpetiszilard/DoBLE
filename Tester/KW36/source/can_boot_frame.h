@@ -22,11 +22,17 @@ typedef struct _can_rx_frame
     uint8_t data[CAN_RX_DATA_MAX];
 } canRxFrame_t;
 
+/* Classic / CAN FD standalone test mode */
 status_t CAN_SetModeAndTransmit(canMode_t mode);
-status_t CAN_ConfigureForDiagnostics(void);
-void CAN_ReleaseDiagnostics(void);
-status_t CAN_SendDiagnosticFrame(uint16_t identifier, uint8_t length, const uint8_t *data);
-status_t CAN_WaitReadDiagnosticFrame(canRxFrame_t *frame, uint32_t timeoutMs, bool *hasFrame);
 status_t CAN_TryReadResponse(canRxFrame_t *frame, bool *hasFrame);
 
-#endif
+/* Interrupt-driven diagnostic mode (Classic CAN 500 kbps, HW RX FIFO + IRQ TX queue) */
+status_t CAN_ConfigureForDiagnostics(void);
+void CAN_ReleaseDiagnostics(void);
+void CAN_SetDiagnosticNotifyTask(void *taskHandle, uint32_t notifyBit);
+void CAN_SetDiagnosticDataRxId(uint16_t rxId);
+status_t CAN_SendDiagnosticFrame(uint16_t identifier, uint8_t length, const uint8_t *data);
+status_t CAN_PopDiagnosticFrame(canRxFrame_t *frame, bool *hasFrame);
+status_t CAN_FlushDiagnosticTx(uint32_t timeoutMs);
+
+#endif /* CAN_BOOT_FRAME_H */

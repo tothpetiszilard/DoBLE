@@ -6,13 +6,11 @@
 
 #include "can_boot_frame.h"
 
-#define CONFIG_VWTP_NAV_ROUTING 0
-#define CONFIG_BENCH_TEST_MODE 0
+#define VWTP_TXBUFFERSIZE        (256U)
+#define VWTP_RXBUFFERSIZE        (256U)
+#define VWTP_TICK_PERIOD_MS      (5U)
 
-#define VWTP_TXBUFFERSIZE (256U)
-#define VWTP_RXBUFFERSIZE (256U)
-
-#define CAN_OK (kStatus_Success)
+#define CAN_OK                   (kStatus_Success)
 #define VWTP_SENDMESSAGE(id, len, dataPtr) CAN_SendDiagnosticFrame((id), (len), (dataPtr))
 
 #define VWTP_TPPARAMS_MASK       (1U)
@@ -20,7 +18,6 @@
 #define VWTP_TPPARAMS_RESPONSE   (3U)
 
 #define VWTP_TXTASK_ACK_READY    (1U)
-#define VWTP_TXTASK_ACK_NOTREADY (2U)
 
 typedef enum
 {
@@ -64,7 +61,11 @@ typedef struct
     uint8_t ackSeqCntRx;
     uint8_t rxBuffer[VWTP_RXBUFFERSIZE];
     uint8_t txBuffer[VWTP_TXBUFFERSIZE];
-    uint8_t txTimeout;
+    uint16_t txTimeout;
+    uint16_t txDelayTicks;
+    uint16_t peerIpsTicks;
+    uint8_t peerBlockSize;
+    uint8_t peerAckTimeout;
     uint8_t rxTimeout;
     uint16_t rxSize;
     uint16_t txSize;
@@ -77,4 +78,4 @@ typedef struct
 
 extern VwTp_ChannelType vwtp_channels[1];
 
-#endif
+#endif /* VWTP_20_CFG_H_ */

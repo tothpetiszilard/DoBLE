@@ -1,8 +1,7 @@
 #include "kwp.h"
 
 #include "kwp_cfg.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
+#include <stddef.h>
 
 #define KWP_SID_SESSION  (0x10U)
 #define KWP_SID_RID      (0x31U)
@@ -46,6 +45,7 @@ static uint8_t requestQueued = 0U;
 static uint8_t requestFailed = 0U;
 static uint8_t resultReady = 0U;
 static uint8_t kwpInitialized = 0U;
+static uint8_t connectBackoff = 0U;
 static uint16_t kwpTimeout = 0U;
 
 static void Kwp_StartSession(uint8_t sessionId);
@@ -66,13 +66,17 @@ Kwp_ReturnType Kwp_Init(void)
     connectedEcuId = 0U;
     connectionRequested = 0U;
     requestQueued = 0U;
+    requestFailed = 0U;
+    resultReady = 0U;
+    retry = 0U;
+    connectBackoff = 0U;
+    kwpTimeout = 0U;
     kwpInitialized = 1U;
     return KWP_OK;
 }
 
 Kwp_ReturnType Kwp_DeInit(void)
 {
-    taskENTER_CRITICAL();
     connectionRequested = 0U;
     requestQueued = 0U;
     requestFailed = 0U;
@@ -82,9 +86,10 @@ Kwp_ReturnType Kwp_DeInit(void)
     active = 0U;
     connectedEcuId = 0U;
     retry = 0U;
-    taskEXIT_CRITICAL();
+    connectBackoff = 0U;
+    kwpTimeout = 0U;
 
-    // VWTP decides from its own channel state whether a close is needed
+    /* VWTP decides from its own channel state whether a close frame is needed */
     Kwp_DisconnectTp();
     return KWP_OK;
 }
@@ -98,7 +103,6 @@ Kwp_ReturnType Kwp_RequestData(uint8_t requestedEcuId, uint8_t did)
         return KWP_ERR;
     }
 
-    taskENTER_CRITICAL();
     if (requestQueued == 0U)
     {
         requestQueued = 1U;
@@ -107,6 +111,7 @@ Kwp_ReturnType Kwp_RequestData(uint8_t requestedEcuId, uint8_t did)
         dataId = did;
         connectionRequested = 1U;
         retry = 0U;
+        connectBackoff = 0U;
 
         if (active != 0U)
         {
@@ -148,11 +153,11 @@ Kwp_ReturnType Kwp_RequestData(uint8_t requestedEcuId, uint8_t did)
     {
         retVal = KWP_OK;
     }
-    taskEXIT_CRITICAL();
+
     return retVal;
 }
 
-Kwp_ReturnType Kwp_GetDataFromECU(uint8_t * const dataPtr)
+Kwp_ReturnType Kwp_GetDataFromECU(uint8_t *const dataPtr)
 {
     Kwp_ReturnType retVal = KWP_PENDING;
 
@@ -161,7 +166,6 @@ Kwp_ReturnType Kwp_GetDataFromECU(uint8_t * const dataPtr)
         return KWP_ERR;
     }
 
-    taskENTER_CRITICAL();
     if (resultReady != 0U)
     {
         for (uint8_t i = 0U; i < KWP_DID_DATA_LEN; i++)
@@ -178,7 +182,7 @@ Kwp_ReturnType Kwp_GetDataFromECU(uint8_t * const dataPtr)
         requestQueued = 0U;
         retVal = KWP_ERR;
     }
-    taskEXIT_CRITICAL();
+
     return retVal;
 }
 
@@ -187,66 +191,104 @@ void Kwp_CancelRequest(void)
     (void)Kwp_DeInit();
 }
 
-void Kwp_Cyclic(void *pvParameters)
+void Kwp_Process(void)
 {
-    (void)pvParameters;
-
-    if (commandStatus == KWP_IDLE)
+    if (commandStatus == KWP_ERROR)
     {
-        kwpTimeout = 0U;
-        if ((diagStage == KWP_CLOSE) ||
-            (connectionRequested != 0U))
+        commandStatus = KWP_IDLE;
+        requestFailed = 1U;
+        if (diagStage == KWP_READDID)
         {
-            switch (diagStage)
-            {
-                case KWP_CONNECT:
+            diagStage = KWP_READY;
+        }
+        else
+        {
+            diagStage = KWP_CLOSE;
+            connectionRequested = 0U;
+        }
+    }
+
+    for (uint8_t step = 0U; step < 3U; step++)
+    {
+        Kwp_StageType prevStage = diagStage;
+
+        if ((commandStatus != KWP_IDLE) ||
+            ((diagStage != KWP_CLOSE) && (connectionRequested == 0U)))
+        {
+            break;
+        }
+
+        kwpTimeout = 0U;
+        switch (diagStage)
+        {
+            case KWP_CONNECT:
+                if (connectBackoff == 0U)
+                {
                     if (KWP_OK == Kwp_ConnectTp(ecuId))
                     {
                         commandStatus = KWP_INPROGRESS;
                     }
-                    else if (++retry > 10U)
+                    else
                     {
-                        retry = 0U;
-                        connectionRequested = 0U;
-                        requestFailed = 1U;
+                        connectBackoff = 1U;
                     }
-                    break;
+                }
+                break;
 
-                case KWP_INIT:
-                    Kwp_StartSession(0x89U);
-                    break;
+            case KWP_INIT:
+                Kwp_StartSession(0x89U);
+                break;
 
-                case KWP_SESSION:
-                    Kwp_ReadEcuId(0x9BU);
-                    break;
+            case KWP_SESSION:
+                Kwp_ReadEcuId(0x9BU);
+                break;
 
-                case KWP_ECUID:
-                    Kwp_StartRoutine(0xB8U, 0x0000U);
-                    break;
+            case KWP_ECUID:
+                Kwp_StartRoutine(0xB8U, 0x0000U);
+                break;
 
-                case KWP_ROUTINE:
-                    diagStage = KWP_READY;
-                    break;
+            case KWP_ROUTINE:
+                diagStage = KWP_READY;
+                break;
 
-                case KWP_READDID:
-                    Kwp_ReadData(dataId);
-                    break;
+            case KWP_READDID:
+                Kwp_ReadData(dataId);
+                break;
 
-                case KWP_CLOSE:
-                    if (active != 0U)
-                    {
-                        Kwp_DisconnectTp();
-                    }
-                    active = 0U;
-                    connectedEcuId = 0U;
-                    commandStatus = KWP_IDLE;
-                    diagStage = KWP_CONNECT;
-                    retry = 0U;
-                    break;
+            case KWP_CLOSE:
+                if (active != 0U)
+                {
+                    Kwp_DisconnectTp();
+                }
+                active = 0U;
+                connectedEcuId = 0U;
+                commandStatus = KWP_IDLE;
+                diagStage = KWP_CONNECT;
+                retry = 0U;
+                connectBackoff = 0U;
+                break;
 
-                default:
-                    break;
-            }
+            default:
+                break;
+        }
+
+        if ((commandStatus != KWP_IDLE) || (diagStage == prevStage))
+        {
+            break;
+        }
+    }
+}
+
+void Kwp_Tick(void)
+{
+    if ((commandStatus == KWP_IDLE) && (diagStage == KWP_CONNECT) && (connectBackoff != 0U))
+    {
+        connectBackoff = 0U;
+        if (++retry > 10U)
+        {
+            retry = 0U;
+            connectionRequested = 0U;
+            requestFailed = 1U;
         }
     }
     else if (commandStatus == KWP_INPROGRESS)
@@ -281,20 +323,6 @@ void Kwp_Cyclic(void *pvParameters)
             diagStage = KWP_CLOSE;
             connectionRequested = 0U;
             requestFailed = 1U;
-        }
-    }
-    else if (commandStatus == KWP_ERROR)
-    {
-        commandStatus = KWP_IDLE;
-        requestFailed = 1U;
-        if (diagStage == KWP_READDID)
-        {
-            diagStage = KWP_READY;
-        }
-        else
-        {
-            diagStage = KWP_CLOSE;
-            connectionRequested = 0U;
         }
     }
 }
@@ -350,16 +378,10 @@ void Kwp_TxConfirmation(uint8_t result)
     {
         commandStatus = KWP_IDLE;
         retry = 0U;
+        connectBackoff = 0U;
         active = 0U;
         connectedEcuId = 0U;
-        if (connectionRequested != 0U)
-        {
-            diagStage = KWP_CONNECT;
-        }
-        else
-        {
-            diagStage = KWP_CONNECT;
-        }
+        diagStage = KWP_CONNECT;
         return;
     }
 
@@ -375,6 +397,7 @@ void Kwp_TxConfirmation(uint8_t result)
         active = 1U;
         connectedEcuId = ecuId;
         retry = 0U;
+        connectBackoff = 0U;
     }
     else
     {

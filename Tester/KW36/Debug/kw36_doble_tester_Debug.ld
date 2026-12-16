@@ -6,7 +6,7 @@
  * Generated linker script file for MKW36Z512xxx4
  * Created from linkscript.ldt by FMCreateLinkLibraries
  * Using Freemarker v2.3.30
- * MCUXpresso IDE v25.6 [Build 136] [2025-06-27] on Dec 15, 2026, 8:31:57 PM
+ * MCUXpresso IDE v25.6 [Build 136] [2025-06-27] on Dec 16, 2026, 10:02:45 AM
  */
 
 INCLUDE "kw36_doble_tester_Debug_library.ld"

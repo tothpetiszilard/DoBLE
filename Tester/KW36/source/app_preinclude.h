@@ -21,8 +21,9 @@
 /*! *********************************************************************************
  * 	Board Configuration
  ********************************************************************************** */
- /* Defines the number of available keys for the keyboard module */
-#define gKBD_KeysCount_c        2
+/* Disable unused keyboard module */
+#define gKeyBoardSupported_d    0
+#define gKBD_KeysCount_c        0
 
 /* Specifies the number of physical LEDs on the target board */
 #define gLEDsOnTargetBoardCnt_c 4
@@ -30,9 +31,8 @@
 /* Specifies if the LED operation is inverted. LED On = GPIO Set */
 #define gLED_InvertedMode_d     1
 
-
-/* Specifies the type of EEPROM available on the target board */
-#define gEepromType_d           gEepromDevice_AT45DB041E_c
+/* External SPI EEPROM is not used (OTAP removed) */
+#define gEepromType_d           gEepromDevice_None_c
 
 /*! *********************************************************************************
  * 	App Configuration
@@ -42,7 +42,7 @@
 
 /*! Number of credit-based channels supported */
 #define gL2caMaxLeCbChannels_c         2
- 
+
 /*! Enable/disable use of bonding capability */
 #define gAppUseBonding_d   1
 
@@ -61,14 +61,6 @@
 /*! Repeated Attempts - Mitigation for pairing attacks */
 #define gRepeatedAttempts_d             0
 
-/* Number of devices identified by address to keep track of for Repeated Attempts */
-#define gRepeatedAttemptsNoOfDevices_c  (4U)
-
-/* Minimum timeout after a pairing failure before the same peer can re-attempt it */
-#define gRepeatedAttemptsTimeoutMin_c   (10U) /* seconds */
-
-/* Maximum timeout after a pairing failure before the same peer can re-attempt it */
-#define gRepeatedAttemptsTimeoutMax_c   (640U) /* seconds */
 /*! *********************************************************************************
  * 	Framework Configuration
  ********************************************************************************** */
@@ -77,9 +69,6 @@
 
 /* Defines Num of Serial Manager interfaces */
 #define gSerialManagerMaxInterfaces_c   0
-
-/* Defines Size for Serial Manager Task */
-#define gSerialTaskStackSize_c  500
 
 /* Defines Size for Timer Task*/
 #define gTmrTaskStackSize_c  500
@@ -92,11 +81,7 @@
          _block_size_ 392  _number_of_blocks_    1 _eol_
 
 /* Defines number of timers needed by the application */
-#if gRepeatedAttempts_d
-#define gTmrApplicationTimers_c         5
-#else
-#define gTmrApplicationTimers_c         4
-#endif
+#define gTmrApplicationTimers_c         2
 
 /* Defines number of timers needed by the protocol stack */
 #if defined(gAppMaxConnections_c) && defined(gL2caMaxLeCbChannels_c)
@@ -119,7 +104,7 @@
 
 /* Default Deep Sleep Mode*/
 #define cPWR_DeepSleepMode              3
-             
+
 /*! *********************************************************************************
  * 	RTOS Configuration
  ********************************************************************************** */
@@ -131,9 +116,51 @@
 
 /* Defines main task stack size */
 #define gMainThreadStackSize_c  1024
-           
+
 /* Defines total heap size used by the OS */
 #define gTotalHeapSize_c        11000
+
+/*
+ * Unified RTOS Task Priority Table (OSA priority scale: lower = higher FreeRTOS priority;
+ * PRIORITY_OSA_TO_RTOS(p) = configMAX_PRIORITIES - p - 2 = 16 - p).
+ *
+ *  Task             | OSA | FreeRTOS | Role
+ *  -----------------+-----+----------+--------------------------------------------
+ *  FreeRTOS Tmr Svc |  -  |    17    | Deferred ISR event-group signaling
+ *  BLE Controller   |  1  |    15    | Hard real-time BLE link layer
+ *  Framework Timers |  2  |    14    | BLE stack and application timers (TMR_Task)
+ *  BLE Host         |  4  |    12    | L2CAP / GAP / GATT / SMP host stack
+ *  App Main         |  6  |    10    | BLE application event loop & L2CAP dispatch
+ *  DiagCore         |  7  |     9    | Event-driven CAN / VWTP2.0 / KWP2000 engine
+ *  App Idle (NVM)   | 15  |     1    | Background NvIdle() loop (just above IDLE=0)
+ *  FreeRTOS Idle    |  -  |     0    | Kernel idle task
+ */
+#define gControllerTaskPriority_c       (1U)
+#define gTmrTaskPriority_c              (2U)
+#define gHost_TaskPriority_c            (4U)
+#define gMainThreadPriority_c           (6U)
+#define gDiagTaskPriority_c             (7U)
+#define gAppIdleTaskPriority_c          (15U)
+
+/*! *********************************************************************************
+ * 	Diagnostics & CAN Debug Instrumentation Options
+ *  Override via compiler flags (-DDIAG_DEBUG_ENABLE=0) or edit defaults below.
+ ********************************************************************************** */
+#ifndef DIAG_DEBUG_ENABLE
+#ifdef DEBUG
+#define DIAG_DEBUG_ENABLE               (1)
+#else
+#define DIAG_DEBUG_ENABLE               (0)
+#endif
+#endif
+
+#ifndef CAN_DEBUG_STATS_ENABLE
+#define CAN_DEBUG_STATS_ENABLE          (DIAG_DEBUG_ENABLE)
+#endif
+
+#ifndef DIAG_DEBUG_TRACE_FRAMES
+#define DIAG_DEBUG_TRACE_FRAMES         (DIAG_DEBUG_ENABLE)
+#endif
            
 /*! *********************************************************************************
  * 	BLE Stack Configuration

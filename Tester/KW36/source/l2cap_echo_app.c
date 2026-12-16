@@ -22,8 +22,6 @@
 #include "EmbeddedTypes.h"
 
 /* Framework / Drivers */
-#include "RNG_Interface.h"
-#include "Keyboard.h"
 #include "LED.h"
 #include "TimersManager.h"
 #include "Panic.h"
@@ -37,12 +35,9 @@
 #include "gatt_database.h"
 #include "gap_interface.h"
 #include "gatt_db_app_interface.h"
-#if !defined(MULTICORE_APPLICATION_CORE) || (!MULTICORE_APPLICATION_CORE)
 #include "gatt_db_handles.h"
-#endif
 
 /* Profile / Services */
-#include "battery_interface.h"
 #include "device_info_interface.h"
 
 /* Connection Manager */
@@ -53,26 +48,6 @@
 #include "can_boot_frame.h"
 #include "l2cap_echo_app.h"
 #include "l2cap_echo.h"
-
-#if defined(MULTICORE_APPLICATION_CORE) && (MULTICORE_APPLICATION_CORE == 1)
-#include "erpc_host.h"
-#include "dynamic_gatt_database.h"
-#include "mcmgr.h"
-#endif
-
-/************************************************************************************
-*************************************************************************************
-* Extern functions
-*************************************************************************************
-************************************************************************************/
-
-
-/************************************************************************************
-*************************************************************************************
-* Private macros
-*************************************************************************************
-************************************************************************************/
-#define mBatteryLevelReportInterval_c   (10)        /* battery level report interval in seconds  */
 
 /************************************************************************************
 *************************************************************************************
@@ -86,12 +61,13 @@ typedef enum
 #endif
     fastAdvState_c,
     slowAdvState_c
-}advType_t;
+} advType_t;
 
-typedef struct advState_tag{
+typedef struct advState_tag
+{
     bool_t      advOn;
     advType_t   advType;
-}advState_t;
+} advState_t;
 
 /************************************************************************************
 *************************************************************************************
@@ -99,7 +75,7 @@ typedef struct advState_tag{
 *************************************************************************************
 ************************************************************************************/
 
-static deviceId_t  mPeerDeviceId = gInvalidDeviceId_c;
+static deviceId_t   mPeerDeviceId = gInvalidDeviceId_c;
 
 /* Advertising related local variables */
 static advState_t   mAdvState;
@@ -107,12 +83,7 @@ static tmrTimerID_t mAdvTimerId;
 static uint32_t     mAdvTimerTimeout = 0;
 
 /* Service Data */
-static bool_t      basValidClientList[gAppMaxConnections_c] = { FALSE };
-static basConfig_t basServiceConfig = {(uint16_t)service_battery, 0, basValidClientList, gAppMaxConnections_c};
-static disConfig_t disServiceConfig = {(uint16_t)service_device_info};
-
-/* Application Data */
-static tmrTimerID_t mBatteryMeasurementTimerId;
+static disConfig_t  disServiceConfig = {(uint16_t)service_device_info};
 
 /************************************************************************************
 *************************************************************************************
@@ -121,14 +92,14 @@ static tmrTimerID_t mBatteryMeasurementTimerId;
 ************************************************************************************/
 
 /* Gatt and Att callbacks */
-static void BleApp_AdvertisingCallback (gapAdvertisingEvent_t* pAdvertisingEvent);
-static void BleApp_ConnectionCallback (deviceId_t peerDeviceId, gapConnectionEvent_t* pConnectionEvent);
-static void BleApp_GattServerCallback (deviceId_t deviceId, gattServerEvent_t* pServerEvent);
+static void BleApp_AdvertisingCallback(gapAdvertisingEvent_t *pAdvertisingEvent);
+static void BleApp_ConnectionCallback(deviceId_t peerDeviceId, gapConnectionEvent_t *pConnectionEvent);
+static void BleApp_GattServerCallback(deviceId_t deviceId, gattServerEvent_t *pServerEvent);
 
 static void BleApp_Config(void);
-static void BleApp_Advertise (void);
-static void AdvertisingTimerCallback (void *pParam);
-static void BatteryMeasurementTimerCallback (void *pParam);
+static void BleApp_Advertise(void);
+static void AdvertisingTimerCallback(void *pParam);
+
 /************************************************************************************
 *************************************************************************************
 * Public functions
@@ -141,20 +112,10 @@ static void BatteryMeasurementTimerCallback (void *pParam);
 ********************************************************************************** */
 void BleApp_Init(void)
 {
-    /* Initialize application support for drivers */
-    BOARD_InitAdc();
-
     if (CAN_SetModeAndTransmit(kCanModeClassic_c) != kStatus_Success)
     {
         panic(0, 0, 0, 0);
     }
-
-#if defined(MULTICORE_APPLICATION_CORE) && (MULTICORE_APPLICATION_CORE == 1)
-    /* Init eRPC host */
-    init_erpc_host();
-#endif
-
-    /* Initialize application specific peripheral drivers here. */
 }
 
 /*! *********************************************************************************
@@ -172,10 +133,10 @@ void BleApp_Start(void)
         }
         else
         {
-#endif
+            mAdvState.advType = fastAdvState_c;
+        }
+#else
         mAdvState.advType = fastAdvState_c;
-#if gAppUseBonding_d
-    }
 #endif
 
         BleApp_Advertise();
@@ -183,21 +144,11 @@ void BleApp_Start(void)
 }
 
 /*! *********************************************************************************
-* \brief        Handles keyboard events.
-*
-* \param[in]    events    Key event structure.
-********************************************************************************** */
-void BleApp_HandleKeys(key_event_t events)
-{
-    (void)events;
-}
-
-/*! *********************************************************************************
 * \brief        Handles BLE generic callback.
 *
 * \param[in]    pGenericEvent    Pointer to gapGenericEvent_t.
 ********************************************************************************** */
-void BleApp_GenericCallback (gapGenericEvent_t* pGenericEvent)
+void BleApp_GenericCallback(gapGenericEvent_t *pGenericEvent)
 {
     /* Call BLE Conn Manager */
     BleConnManager_GenericEvent(pGenericEvent);
@@ -205,31 +156,22 @@ void BleApp_GenericCallback (gapGenericEvent_t* pGenericEvent)
     switch (pGenericEvent->eventType)
     {
         case gInitializationComplete_c:
-        {
             BleApp_Config();
-        }
-        break;
+            break;
 
         case gAdvertisingParametersSetupComplete_c:
-        {
             (void)Gap_SetAdvertisingData(&gAppAdvertisingData, &gAppScanRspData);
-        }
-        break;
+            break;
 
         case gAdvertisingDataSetupComplete_c:
-        {
             (void)App_StartAdvertising(BleApp_AdvertisingCallback, BleApp_ConnectionCallback);
-        }
-        break;
+            break;
 
         case gAdvertisingSetupFailed_c:
-        {
-            panic(0,0,0,0);
-        }
-        break;
+            panic(0, 0, 0, 0);
+            break;
 
         default:
-            ; /* For MISRA compliance */
             break;
     }
 }
@@ -241,42 +183,29 @@ void BleApp_GenericCallback (gapGenericEvent_t* pGenericEvent)
 ************************************************************************************/
 
 /*! *********************************************************************************
-* \brief        Configures BLE Stack after initialization. Usually used for
-*               configuring advertising, scanning, white list, services, et al.
+* \brief        Configures BLE Stack after initialization.
 *
 ********************************************************************************** */
 static void BleApp_Config(void)
 {
-#if defined(MULTICORE_APPLICATION_CORE) && (MULTICORE_APPLICATION_CORE == 1)
-    if (GattDbDynamic_CreateDatabase() != gBleSuccess_c)
-    {
-        panic(0,0,0,0);
-        return;
-    }
-#endif /* MULTICORE_APPLICATION_CORE */
-
     /* Common GAP configuration */
     BleConnManager_GapCommonConfig();
 
     /* Register stack callbacks */
-    (void)App_RegisterGattServerCallback (BleApp_GattServerCallback);
-
+    (void)App_RegisterGattServerCallback(BleApp_GattServerCallback);
 
     mAdvState.advOn = FALSE;
 
-    /* Start services */
-    basServiceConfig.batteryLevel = BOARD_GetBatteryLevel();
-    (void)Bas_Start(&basServiceConfig);
+    /* Start Device Information Service */
     (void)Dis_Start(&disServiceConfig);
 
     if (L2capEcho_Config() != gBleSuccess_c)
     {
-        panic(0,0,0,0);
+        panic(0, 0, 0, 0);
     }
 
-    /* Allocate application timer */
+    /* Allocate advertising timer */
     mAdvTimerId = TMR_AllocateTimer();
-    mBatteryMeasurementTimerId = TMR_AllocateTimer();
 
     BleApp_Start();
 }
@@ -292,38 +221,31 @@ static void BleApp_Advertise(void)
     {
 #if gAppUseBonding_d
         case fastWhiteListAdvState_c:
-        {
             gAdvParams.minInterval = gFastConnMinAdvInterval_c;
             gAdvParams.maxInterval = gFastConnMaxAdvInterval_c;
             gAdvParams.filterPolicy = gProcessWhiteListOnly_c;
             mAdvTimerTimeout = gFastConnWhiteListAdvTime_c;
-        }
-        break;
+            break;
 #endif
         case fastAdvState_c:
-        {
             gAdvParams.minInterval = gFastConnMinAdvInterval_c;
             gAdvParams.maxInterval = gFastConnMaxAdvInterval_c;
             gAdvParams.filterPolicy = gProcessAll_c;
             mAdvTimerTimeout = gFastConnAdvTime_c - gFastConnWhiteListAdvTime_c;
-        }
-        break;
+            break;
 
         case slowAdvState_c:
-        {
             gAdvParams.minInterval = gReducedPowerMinAdvInterval_c;
             gAdvParams.maxInterval = gReducedPowerMinAdvInterval_c;
             gAdvParams.filterPolicy = gProcessAll_c;
             mAdvTimerTimeout = gReducedPowerAdvTime_c;
-        }
-        break;
+            break;
 
         default:
-            ; /* For MISRA compliance */
-        break;
+            break;
     }
 
-    /* Set advertising parameters*/
+    /* Set advertising parameters */
     (void)Gap_SetAdvertisingParameters(&gAdvParams);
 }
 
@@ -332,35 +254,28 @@ static void BleApp_Advertise(void)
 *
 * \param[in]    pAdvertisingEvent    Pointer to gapAdvertisingEvent_t.
 ********************************************************************************** */
-static void BleApp_AdvertisingCallback (gapAdvertisingEvent_t* pAdvertisingEvent)
+static void BleApp_AdvertisingCallback(gapAdvertisingEvent_t *pAdvertisingEvent)
 {
     switch (pAdvertisingEvent->eventType)
     {
         case gAdvertisingStateChanged_c:
-        {
             mAdvState.advOn = !mAdvState.advOn;
 
-            if(mAdvState.advOn)
+            if (mAdvState.advOn)
             {
-                /* UI */
                 LED_StopFlashingAllLeds();
                 Led1Flashing();
-                /* Start advertising timer */
-                (void)TMR_StartLowPowerTimer(mAdvTimerId,gTmrLowPowerSecondTimer_c,
-                      TmrSeconds(mAdvTimerTimeout), AdvertisingTimerCallback, NULL);
+                (void)TMR_StartLowPowerTimer(mAdvTimerId, gTmrLowPowerSecondTimer_c,
+                                             TmrSeconds(mAdvTimerTimeout), AdvertisingTimerCallback, NULL);
             }
-        }
-        break;
+            break;
 
         case gAdvertisingCommandFailed_c:
-        {
             Led2On();
-            panic(0,0,0,0);
-        }
-        break;
+            panic(0, 0, 0, 0);
+            break;
 
         default:
-            ; /* For MISRA compliance */
             break;
     }
 }
@@ -371,7 +286,7 @@ static void BleApp_AdvertisingCallback (gapAdvertisingEvent_t* pAdvertisingEvent
 * \param[in]    peerDeviceId        Peer device ID.
 * \param[in]    pConnectionEvent    Pointer to gapConnectionEvent_t.
 ********************************************************************************** */
-static void BleApp_ConnectionCallback (deviceId_t peerDeviceId, gapConnectionEvent_t* pConnectionEvent)
+static void BleApp_ConnectionCallback(deviceId_t peerDeviceId, gapConnectionEvent_t *pConnectionEvent)
 {
     /* Connection Manager to handle Host Stack interactions */
     BleConnManager_GapPeripheralEvent(peerDeviceId, pConnectionEvent);
@@ -379,56 +294,35 @@ static void BleApp_ConnectionCallback (deviceId_t peerDeviceId, gapConnectionEve
     switch (pConnectionEvent->eventType)
     {
         case gConnEvtConnected_c:
-        {
-            /* Advertising stops when connected */
             mAdvState.advOn = FALSE;
             (void)TMR_StopTimer(mAdvTimerId);
-
-            /* Subscribe client*/
             mPeerDeviceId = peerDeviceId;
-            (void)Bas_Subscribe(&basServiceConfig, peerDeviceId);
 
-            /* UI */
             LED_StopFlashingAllLeds();
             Led1On();
 
 #if (cPWR_UsePowerDownMode)
-            /* Device does not need to sleep until some information is exchanged with the peer. */
             PWR_DisallowDeviceToSleep();
 #endif
-
-
-            /* Start battery measurements */
-            (void)TMR_StartLowPowerTimer(mBatteryMeasurementTimerId, gTmrLowPowerIntervalMillisTimer_c,
-                       TmrSeconds(mBatteryLevelReportInterval_c), BatteryMeasurementTimerCallback, NULL);
-        }
-        break;
+            break;
 
         case gConnEvtDisconnected_c:
-        {
-            /* Unsubscribe client */
             mPeerDeviceId = gInvalidDeviceId_c;
-            (void)Bas_Unsubscribe(&basServiceConfig, peerDeviceId);
 
             /* Close the VWTP channel and release CAN diagnostics */
             L2capEcho_Disconnect();
 
-            /* UI */
             LED_StopFlashingAllLeds();
             Led1Flashing();
             Led2Flashing();
             Led3Flashing();
             Led4Flashing();
 
-            /* Restart advertising*/
             BleApp_Start();
+            break;
 
-        }
-        break;
-
-    default:
-        ; /* For MISRA compliance */
-        break;
+        default:
+            break;
     }
 }
 
@@ -438,37 +332,34 @@ static void BleApp_ConnectionCallback (deviceId_t peerDeviceId, gapConnectionEve
 * \param[in]    deviceId        Peer device ID.
 * \param[in]    pServerEvent    Pointer to gattServerEvent_t.
 ********************************************************************************** */
-static void BleApp_GattServerCallback (deviceId_t deviceId, gattServerEvent_t* pServerEvent)
+static void BleApp_GattServerCallback(deviceId_t deviceId, gattServerEvent_t *pServerEvent)
 {
     switch (pServerEvent->eventType)
     {
         case gEvtError_c:
         {
-            attErrorCode_t attError = (attErrorCode_t) (pServerEvent->eventData.procedureError.error & 0xFFU);
-            if (attError == gAttErrCodeInsufficientEncryption_c     ||
-                attError == gAttErrCodeInsufficientAuthorization_c  ||
-                attError == gAttErrCodeInsufficientAuthentication_c)
+            attErrorCode_t attError = (attErrorCode_t)(pServerEvent->eventData.procedureError.error & 0xFFU);
+            if ((attError == gAttErrCodeInsufficientEncryption_c)    ||
+                (attError == gAttErrCodeInsufficientAuthorization_c) ||
+                (attError == gAttErrCodeInsufficientAuthentication_c))
             {
 #if gAppUsePairing_d
 #if gAppUseBonding_d
                 bool_t isBonded = FALSE;
 
-                /* Check if the devices are bonded and if this is true than the bond may have
-                 * been lost on the peer device or the security properties may not be sufficient.
-                 * In this case try to restart pairing and bonding. */
-                if (gBleSuccess_c == Gap_CheckIfBonded(deviceId, &isBonded, NULL) &&
-                    TRUE == isBonded)
+                if ((gBleSuccess_c == Gap_CheckIfBonded(deviceId, &isBonded, NULL)) &&
+                    (TRUE == isBonded))
 #endif /* gAppUseBonding_d */
                 {
                     (void)Gap_SendSlaveSecurityRequest(deviceId, &gPairingParameters);
                 }
 #endif /* gAppUsePairing_d */
             }
+            break;
         }
-    break;
+
         default:
-            ; /* For MISRA compliance */
-        break;
+            break;
     }
 }
 
@@ -477,42 +368,28 @@ static void BleApp_GattServerCallback (deviceId_t deviceId, gattServerEvent_t* p
 *
 * \param[in]    pParam        Callback parameters.
 ********************************************************************************** */
-static void AdvertisingTimerCallback(void * pParam)
+static void AdvertisingTimerCallback(void *pParam)
 {
-    /* Stop and restart advertising with new parameters */
+    (void)pParam;
+
     (void)Gap_StopAdvertising();
 
     switch (mAdvState.advType)
     {
 #if gAppUseBonding_d
         case fastWhiteListAdvState_c:
-        {
             mAdvState.advType = fastAdvState_c;
-        }
-        break;
+            break;
 #endif
         case fastAdvState_c:
-        {
             mAdvState.advType = slowAdvState_c;
-        }
-        break;
+            break;
 
         default:
-            ; /* For MISRA compliance */
-        break;
+            break;
     }
-    
-    BleApp_Advertise();
-}
 
-/*! *********************************************************************************
-* \brief        Reads the battery level at mBatteryLevelReportInterval_c time interval.
-*
-********************************************************************************** */
-static void BatteryMeasurementTimerCallback(void * pParam)
-{
-    basServiceConfig.batteryLevel = BOARD_GetBatteryLevel();
-    (void)Bas_RecordBatteryMeasurement(&basServiceConfig);
+    BleApp_Advertise();
 }
 /*! *********************************************************************************
 * @}

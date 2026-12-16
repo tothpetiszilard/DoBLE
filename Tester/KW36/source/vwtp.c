@@ -1,209 +1,166 @@
 #include "vwtp.h"
-#include "vwtp_cfg.h"
+
 #include "diag_debug.h"
-#include "stddef.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
+#include "vwtp_cfg.h"
+#include <stddef.h>
 
-#define VWTP_CLOSE_TX_RETRIES (2000U)
+#define VWTP_CHANNEL_COUNT (sizeof(vwtp_channels) / sizeof(vwtp_channels[0]))
 
-static void VwTp_HandleTx(VwTp_ChannelType * const chPtr);
-static void VwTp_HandleTxTimeout(VwTp_ChannelType * const chPtr);
-static void VwTp_HandleRx(VwTp_ChannelType * chPtr,uint8_t dlc,uint8_t * dataPtr);
-static void VwTp_HandleRxTimeout(VwTp_ChannelType * const chPtr);
-static void VwTp_HandleConnect(VwTp_ChannelType * chPtr,uint8_t * dataPtr);
-static void VwTp_HandleCallbacks(VwTp_ChannelType * const chPtr);
-#if (0 != CONFIG_VWTP_NAV_ROUTING)
-static void VwTp_HandleRxPendingAck(VwTp_ChannelType * const chPtr);
-static void VwTp_sendAckNotReady(VwTp_ChannelType * const chPtr);
-#endif //CONFIG_VWTP_NAV_ROUTING
-static void VwTp_sendTpParams(VwTp_ChannelType * const chPtr, uint8_t response);
-static void VwTp_sendClose(VwTp_ChannelType * const chPtr);
-static void VwTp_sendAck(VwTp_ChannelType * const chPtr);
-static void VwTp_sendBreak(VwTp_ChannelType * const chPtr);
+static uint16_t VwTp_DecodeTimeoutTicks(uint8_t encoded);
+static void VwTp_ArmTxDelay(VwTp_ChannelType *const chPtr);
+static void VwTp_HandleTx(VwTp_ChannelType *const chPtr);
+static void VwTp_HandleTxTimeout(VwTp_ChannelType *const chPtr);
+static void VwTp_HandleRx(VwTp_ChannelType *chPtr, uint8_t dlc, const uint8_t *dataPtr);
+static void VwTp_HandleRxTimeout(VwTp_ChannelType *const chPtr);
+static void VwTp_HandleConnect(VwTp_ChannelType *chPtr, const uint8_t *dataPtr);
+static void VwTp_HandleCallbacks(VwTp_ChannelType *const chPtr);
+static void VwTp_SendTpParams(VwTp_ChannelType *const chPtr, uint8_t response);
+static void VwTp_SendClose(VwTp_ChannelType *const chPtr);
+static void VwTp_SendAck(VwTp_ChannelType *const chPtr);
+static void VwTp_SendBreak(VwTp_ChannelType *const chPtr);
 
-static status_t VwTp_DebugSend(uint16_t canId, uint8_t length, const uint8_t *dataPtr)
+static status_t VwTp_TransmitFrame(uint16_t canId, uint8_t length, const uint8_t *dataPtr)
 {
     status_t result = VWTP_SENDMESSAGE(canId, length, dataPtr);
 
-    g_diagDebug.lastTxId = canId;
-    g_diagDebug.lastTxLength = length;
-    for (uint8_t i = 0U; i < sizeof(g_diagDebug.lastTxData); i++)
-    {
-        g_diagDebug.lastTxData[i] = (i < length) ? dataPtr[i] : 0U;
-    }
-    g_diagDebug.lastTxStatus = (int32_t)result;
+    DIAG_DBG_RECORD_TX(canId, length, dataPtr, result);
     return result;
 }
 
-
 VwTp_ReturnType VwTp_Init(void)
 {
-    uint8_t i = 0;
-
-    for (i = 0;i < (sizeof(vwtp_channels)/sizeof(vwtp_channels[0]));i++ )
+    for (uint8_t i = 0U; i < VWTP_CHANNEL_COUNT; i++)
     {
         vwtp_channels[i].txState = VWTP_CONNECT;
         vwtp_channels[i].rxState = VWTP_CONNECT;
-        vwtp_channels[i].seqCntRx = 0xFu; // 0 is expected in the first frame
+        vwtp_channels[i].seqCntTx = 0U;
+        vwtp_channels[i].ackSeqCntTx = 0U;
+        vwtp_channels[i].seqCntRx = 0x0FU; /* 0 is expected in the first frame */
+        vwtp_channels[i].ackSeqCntRx = 0U;
+        vwtp_channels[i].rxSize = 0U;
+        vwtp_channels[i].txSize = 0U;
+        vwtp_channels[i].txOffset = 0U;
+        vwtp_channels[i].txTimeout = 0U;
+        vwtp_channels[i].txDelayTicks = 0U;
+        vwtp_channels[i].peerIpsTicks = 0U;
+        vwtp_channels[i].peerBlockSize = vwtp_channels[i].cfg.blockSize;
+        vwtp_channels[i].peerAckTimeout = vwtp_channels[i].cfg.ackTimeout;
+        vwtp_channels[i].rxTimeout = 0U;
+        vwtp_channels[i].txFlags.ack = 0U;
+        vwtp_channels[i].txFlags.params = 0U;
+        vwtp_channels[i].txFlags.brk = 0U;
     }
-    //TODO: 0x9, ACK, not ready for next packet: should be handled better
+
     return VWTP_OK;
 }
 
 VwTp_ReturnType VwTp_Connect(uint8_t ecuId)
 {
-    uint8_t i = 0;
     uint8_t msg[7];
-    VwTp_ChannelType * chPtr= NULL;
-    VwTp_ReturnType retVal = VWTP_ERR;
-    for (i = 0;i < (sizeof(vwtp_channels)/sizeof(vwtp_channels[0]));i++ )
+    VwTp_ChannelType *chPtr = NULL;
+
+    for (uint8_t i = 0U; i < VWTP_CHANNEL_COUNT; i++)
     {
-        if (0x200u == vwtp_channels[i].cfg.txId)
+        if (0x200U == vwtp_channels[i].cfg.txId)
         {
             chPtr = &vwtp_channels[i];
             break;
         }
     }
-    if (NULL != chPtr)
+
+    if ((NULL == chPtr) || (chPtr->txState != VWTP_CONNECT))
     {
-        if (chPtr->txState == VWTP_CONNECT)
-        {
-            msg[0] = ecuId;
-            msg[1] = 0xC0u; // connect
-            msg[2] = 0x00u; // rxId (lsb)
-            msg[3] = 0x10u; // invalid rxId (msb)
-            msg[4] = 0x00u; // txId (lsb)
-            msg[5] = 0x03u; // valid txId (msb) 0x300
-            msg[6] = 0x01u; // app = kwp2000
-            g_diagDebug.connectRequestCount++;
-            if (CAN_OK == VwTp_DebugSend(chPtr->cfg.txId, sizeof(msg), msg))
-            {
-                retVal = VWTP_OK;
-                chPtr->cfg.rxId = (0x200u | ecuId); // Preparation for response
-                chPtr->rxState = VWTP_CONNECT;
-                chPtr->rxSize = 0U;
-                chPtr->seqCntRx = 0x0Fu;
-            }
-        }
+        return VWTP_ERR;
     }
-    return retVal;
+
+    msg[0] = ecuId;
+    msg[1] = 0xC0U; /* Channel setup request */
+    msg[2] = 0x00U; /* rxId LSB */
+    msg[3] = 0x10U; /* rxId MSB (invalid, ECU assigns) */
+    msg[4] = 0x00U; /* txId LSB */
+    msg[5] = 0x03U; /* txId MSB (valid: tester RX = 0x300) */
+    msg[6] = 0x01U; /* Application type = KWP2000 */
+
+    DIAG_DBG_INC(connectRequestCount);
+    if (CAN_OK != VwTp_TransmitFrame(chPtr->cfg.txId, sizeof(msg), msg))
+    {
+        return VWTP_ERR;
+    }
+
+    chPtr->cfg.rxId = (uint16_t)(0x200U | ecuId);
+    chPtr->rxState = VWTP_CONNECT;
+    chPtr->rxSize = 0U;
+    chPtr->seqCntRx = 0x0FU;
+    return VWTP_OK;
 }
 
-static void VwTp_HandleTxTimeout(VwTp_ChannelType * const chPtr)
+void VwTp_Process(void)
 {
-    uint8_t ackCfg = 0;
-    if (VWTP_ACK == chPtr->txState)
+    for (uint8_t chId = 0U; chId < VWTP_CHANNEL_COUNT; chId++)
     {
-        if (0x80 == (chPtr->cfg.ackTimeout & 0xC0u))
-        {
-            // multiplier: 10 ms
-            ackCfg = (chPtr->cfg.ackTimeout & 0x3Fu); // we are already in 10ms scale
-        }
-        else if (0x40 == (chPtr->cfg.ackTimeout & 0xC0u))
-        {
-            // multiplier: 1 ms
-            ackCfg = (chPtr->cfg.ackTimeout & 0x3Fu)/10u; // we are in 10ms scale
-        }
-        else if (0xC0 == (chPtr->cfg.ackTimeout & 0xC0u))
-        {
-            // multiplier: 100 ms
-            ackCfg = (chPtr->cfg.ackTimeout & 0x3Fu) * 10u; // we are in 10ms scale
-        }
-        if (chPtr->txTimeout >= ackCfg)
-        {
-            // timeout, resend
-            vTaskSuspendAll(); // Critical section, interrupts enabled
-            chPtr->txOffset = 0;
-            if (chPtr->txSize > 0)
-            {
-                chPtr->seqCntTx = chPtr->ackSeqCntTx; // set back the seq cntr
-                chPtr->txState = VWTP_WAIT;
-            }
-            else
-            {
-                chPtr->txState = VWTP_IDLE;
-            }
-            chPtr->txTimeout = 0;
-            xTaskResumeAll(); // End of critical section, interrupts enabled
-            
-        }
-        else
-        {
-            // waiting for ACK
-            chPtr->txTimeout++;
-        }
-    }
-    else
-    {
-        // Normal communication
-        chPtr->txTimeout = 0;
-    }
-}
-
-void VwTp_Cyclic(void *pvParameters)
-{
-    uint8_t chId = 0;
-    VwTp_ChannelType * chPtr = NULL;
-    (void)pvParameters;
-
-    for (chId = 0; chId < (sizeof(vwtp_channels) / sizeof(vwtp_channels[0])); chId++)
-    {
-        chPtr = &vwtp_channels[chId];
-        VwTp_HandleTxTimeout(chPtr);
+        VwTp_ChannelType *chPtr = &vwtp_channels[chId];
         VwTp_HandleTx(chPtr);
         VwTp_HandleCallbacks(chPtr);
+    }
+}
+
+void VwTp_Tick(void)
+{
+    for (uint8_t chId = 0U; chId < VWTP_CHANNEL_COUNT; chId++)
+    {
+        VwTp_ChannelType *chPtr = &vwtp_channels[chId];
+        if (chPtr->txDelayTicks > 0U)
+        {
+            chPtr->txDelayTicks--;
+        }
+        VwTp_HandleTxTimeout(chPtr);
         VwTp_HandleRxTimeout(chPtr);
     }
 }
 
-VwTp_ReturnType VwTp_Send(uint8_t chId, uint8_t * buffer, uint16_t len)
+VwTp_ReturnType VwTp_Send(uint8_t chId, const uint8_t *buffer, uint16_t len)
 {
-    VwTp_ChannelType * chPtr = NULL;
-    VwTp_ReturnType retVal = VWTP_ERR;
-    uint16_t i = 0;
-    if ((NULL != buffer) && (0U < len) && (len <= VWTP_TXBUFFERSIZE) &&
-        (chId < (sizeof(vwtp_channels)/sizeof(vwtp_channels[0]))))
+    VwTp_ChannelType *chPtr;
+
+    if ((NULL == buffer) || (0U == len) || (len > VWTP_TXBUFFERSIZE) ||
+        (chId >= VWTP_CHANNEL_COUNT))
     {
-        chPtr = &vwtp_channels[chId];
-        vTaskSuspendAll(); // Critical section, interrupts enabled
-        if ((chPtr->txState == VWTP_IDLE) && (sizeof(chPtr->txBuffer) >= len))
-        {
-            chPtr->txSize = len;
-            chPtr->txOffset = 0u;
-            for (i=0; i<len; i++)
-            {
-                chPtr->txBuffer[i] = buffer[i];
-            }
-            chPtr->txState = VWTP_WAIT;
-            retVal = VWTP_OK;
-        }
-        else if ((chPtr->txState == VWTP_CONNECT) && (chPtr->cfg.mode != VWTP_DIAG ))
-        {
-            // Try to open channel
-            chPtr->txFlags.params = VWTP_TPPARAMS_REQUEST;
-            chPtr->rxState = VWTP_IDLE;
-            retVal = VWTP_PENDING;
-        }
-        else 
-        {
-            // Do nothing, return error
-        }
-        xTaskResumeAll(); // End of critical section, interrupts enabled
+        return VWTP_ERR;
     }
-    return retVal;
+
+    chPtr = &vwtp_channels[chId];
+    if (chPtr->txState == VWTP_IDLE)
+    {
+        chPtr->txSize = len;
+        chPtr->txOffset = 0U;
+        for (uint16_t i = 0U; i < len; i++)
+        {
+            chPtr->txBuffer[i] = buffer[i];
+        }
+        chPtr->txState = VWTP_WAIT;
+        return VWTP_OK;
+    }
+
+    if ((chPtr->txState == VWTP_CONNECT) && (chPtr->cfg.mode != VWTP_DIAG))
+    {
+        chPtr->txFlags.params = VWTP_TPPARAMS_REQUEST;
+        chPtr->rxState = VWTP_IDLE;
+        return VWTP_PENDING;
+    }
+
+    return VWTP_ERR;
 }
 
-void VwTp_Receive(uint16_t canId, uint8_t dlc, uint8_t * dataPtr)
+void VwTp_Receive(uint16_t canId, uint8_t dlc, const uint8_t *dataPtr)
 {
-    uint8_t i = 0;
-    VwTp_ChannelType * chPtr= NULL;
+    VwTp_ChannelType *chPtr = NULL;
+
     if ((NULL == dataPtr) || (0U == dlc) || (8U < dlc))
     {
         return;
     }
 
-    for (i = 0;i < (sizeof(vwtp_channels)/sizeof(vwtp_channels[0]));i++ )
+    for (uint8_t i = 0U; i < VWTP_CHANNEL_COUNT; i++)
     {
         if (canId == vwtp_channels[i].cfg.rxId)
         {
@@ -211,282 +168,86 @@ void VwTp_Receive(uint16_t canId, uint8_t dlc, uint8_t * dataPtr)
             break;
         }
     }
-    if (NULL != chPtr)
+
+    if (NULL == chPtr)
     {
-        if (((chPtr->rxState == VWTP_CONNECT) || (chPtr->txState == VWTP_CONNECT)) &&
-            (chPtr->cfg.mode == VWTP_DIAG))
+        return;
+    }
+
+    if (((chPtr->rxState == VWTP_CONNECT) || (chPtr->txState == VWTP_CONNECT)) &&
+        (chPtr->cfg.mode == VWTP_DIAG))
+    {
+        if (6U <= dlc)
         {
-            if (6U <= dlc)
-            {
-                VwTp_HandleConnect(chPtr,dataPtr);
-            }
+            VwTp_HandleConnect(chPtr, dataPtr);
         }
-        else 
-        {
-            VwTp_HandleRx(chPtr,dlc,dataPtr);
-        }
+    }
+    else
+    {
+        VwTp_HandleRx(chPtr, dlc, dataPtr);
     }
 }
 
-static void VwTp_HandleRxTimeout(VwTp_ChannelType * const chPtr)
-{
-    if (VWTP_WAIT == chPtr->rxState)
-    {
-        if(20u <= chPtr->rxTimeout)
-        {
-            // Send break?
-            chPtr->txFlags.brk = 1u;
-            chPtr->rxState = VWTP_IDLE;
-            chPtr->seqCntRx = chPtr->ackSeqCntRx;
-            chPtr->rxTimeout = 0u;
-        }
-        else 
-        {
-            chPtr->rxTimeout++;
-        }
-    }
-    else 
-    {
-        chPtr->rxTimeout = 0u;
-    }
-}
-#if (0 != CONFIG_VWTP_NAV_ROUTING)
-static void VwTp_HandleRxPendingAck(VwTp_ChannelType * const chPtr)
-{
-    if (VWTP_ACK == chPtr->rxState)
-    {
-        // Check if app state changed 
-        if (NULL != chPtr->cfg.appStatus)
-        {
-            if (VWTP_OK == chPtr->cfg.appStatus())
-            {
-                chPtr->txFlags.ack = VWTP_TXTASK_ACK_READY;
-            }
-        }
-    }
-}
-#endif //CONFIG_VWTP_NAV_ROUTING
 void VwTp_Disconnect(uint8_t chId)
 {
-    VwTp_ChannelType * chPtr = NULL;
-    if (chId < (sizeof(vwtp_channels)/sizeof(vwtp_channels[0])))
+    if (chId < VWTP_CHANNEL_COUNT)
     {
-        chPtr = &vwtp_channels[chId];
+        VwTp_ChannelType *chPtr = &vwtp_channels[chId];
+
         if ((VWTP_CONNECT != chPtr->txState) || (VWTP_CONNECT != chPtr->rxState))
         {
-            VwTp_sendClose(chPtr);
+            VwTp_SendClose(chPtr);
         }
     }
 }
 
-static void VwTp_HandleConnect(VwTp_ChannelType * chPtr,uint8_t * dataPtr)
+static uint16_t VwTp_DecodeTimeoutTicks(uint8_t encoded)
 {
-    uint8_t responseLength = g_diagDebug.lastRxLength;
+    const uint16_t value = (uint16_t)(encoded & 0x3FU);
+    const uint8_t scale = encoded & 0xC0U;
+    uint32_t timeoutMs = 0U;
 
-    if (responseLength > sizeof(g_diagDebug.lastConnectResponse))
+    if (scale == 0x00U)
     {
-        responseLength = sizeof(g_diagDebug.lastConnectResponse);
+        timeoutMs = (uint32_t)value / 10U; /* 0.1 ms unit */
     }
-    g_diagDebug.connectResponseCount++;
-    g_diagDebug.lastConnectResponseId = g_diagDebug.lastRxId;
-    g_diagDebug.lastConnectResponseLength = responseLength;
-    for (uint8_t i = 0U; i < sizeof(g_diagDebug.lastConnectResponse); i++)
+    else if (scale == 0x40U)
     {
-        g_diagDebug.lastConnectResponse[i] = (i < responseLength) ? dataPtr[i] : 0U;
+        timeoutMs = (uint32_t)value; /* 1 ms unit */
     }
-    g_diagDebug.lastConnectStatus = 2U;
+    else if (scale == 0x80U)
+    {
+        timeoutMs = (uint32_t)value * 10U; /* 10 ms unit */
+    }
+    else
+    {
+        timeoutMs = (uint32_t)value * 100U; /* 100 ms unit */
+    }
 
-    // Connection response
-    if ((0x00u == dataPtr[0]) && (0xD0u == dataPtr[1]) && (0u == (dataPtr[3] & 0x10u)) && (0u == (dataPtr[5] & 0x10u)))
+    return (uint16_t)((timeoutMs + (VWTP_TICK_PERIOD_MS - 1U)) / VWTP_TICK_PERIOD_MS);
+}
+
+static void VwTp_ArmTxDelay(VwTp_ChannelType *const chPtr)
+{
+    if (chPtr->peerIpsTicks > 0U)
     {
-        vTaskSuspendAll(); // Critical section, interrupts enabled
-        chPtr->cfg.rxId = (dataPtr[2] | (dataPtr[3]<<8u));
-        chPtr->cfg.txId = (dataPtr[4] | (dataPtr[5]<<8u));
-        chPtr->rxState = VWTP_IDLE;
-        chPtr->txState = VWTP_IDLE;
-        chPtr->txFlags.params = VWTP_TPPARAMS_REQUEST;
-        g_diagDebug.lastConnectStatus = 1U;
-        g_diagDebug.negotiatedRxId = chPtr->cfg.rxId;
-        g_diagDebug.negotiatedTxId = chPtr->cfg.txId;
-        xTaskResumeAll(); // End of critical section, interrupts enabled
+        /* Add 1 guard tick so the elapsed gap is always >= negotiated T3 */
+        chPtr->txDelayTicks = (uint16_t)(chPtr->peerIpsTicks + 1U);
     }
 }
 
-static void VwTp_HandleRx(VwTp_ChannelType * chPtr,uint8_t dlc,uint8_t * dataPtr)
+static void VwTp_HandleTxTimeout(VwTp_ChannelType *const chPtr)
 {
-    uint8_t i = 0;
-    if ((0xA3u == dataPtr[0]) || (0xA0u == dataPtr[0]))
+    if (VWTP_ACK == chPtr->txState)
     {
-        // Connection init or alive check
-        if (chPtr->txState == VWTP_CONNECT)
-        {
-            chPtr->txState = VWTP_IDLE;
-        }
-        chPtr->txFlags.params = VWTP_TPPARAMS_RESPONSE;
-    }
-    else if (0xA1u == dataPtr[0])
-    {
-        // Connection initialized or response to alive check
-        chPtr->txState = VWTP_FINISHED; // notify app
-    }
-    else if (0x10u == (dataPtr[0] & 0xF0u))
-    {
-        if ((VWTP_WAIT == chPtr->rxState) &&
-            ((uint16_t)(sizeof(chPtr->rxBuffer) - chPtr->rxSize) < (uint16_t)(dlc - 1U)))
-        {
-            VwTp_sendClose(chPtr);
-            return;
-        }
+        const uint16_t localAckTicks = VwTp_DecodeTimeoutTicks(chPtr->cfg.ackTimeout);
+        const uint16_t peerAckTicks = VwTp_DecodeTimeoutTicks(chPtr->peerAckTimeout);
+        const uint16_t ackTicks = (peerAckTicks > localAckTicks) ? peerAckTicks : localAckTicks;
 
-        vTaskSuspendAll(); // Critical section, interrupts enabled
-        if ((dataPtr[0] & 0x0Fu) == ((chPtr->seqCntRx + 1u) & 0x0Fu))
+        if (chPtr->txTimeout >= ackTicks)
         {
-            // seq cnt OK
-            chPtr->seqCntRx = (dataPtr[0] & 0xF);
-            chPtr->rxTimeout = 0U;
-            //last frame or single frame
-            if (VWTP_IDLE == chPtr->rxState)
-            {
-                //single frame received
-                chPtr->rxSize = (dlc-1);
-                for(i=0;i<chPtr->rxSize;i++)
-                {
-                    chPtr->rxBuffer[i] = dataPtr[i+1];
-                }
-                #if (0 != CONFIG_VWTP_NAV_ROUTING)
-                if (NULL != chPtr->cfg.appStatus)
-                {
-                    if (VWTP_OK != chPtr->cfg.appStatus())
-                    {
-                        chPtr->txFlags.ack = VWTP_TXTASK_ACK_NOTREADY; // RCRRP
-                    }
-                    else
-                    {
-                        chPtr->txFlags.ack = VWTP_TXTASK_ACK_READY; // Ack + rxIndication
-                    }
-                }
-                else 
-                #endif //CONFIG_VWTP_NAV_ROUTING
-                {
-                    chPtr->txFlags.ack = VWTP_TXTASK_ACK_READY; // Ack + rxIndication
-                }
-                chPtr->rxState = VWTP_ACK;
-            }
-            else if (VWTP_WAIT == chPtr->rxState )
-            {
-                // last frame received
-                for(i=0;i<(dlc-1);i++)
-                {
-                    chPtr->rxBuffer[chPtr->rxSize + i] = dataPtr[i+1];
-                }
-                chPtr->rxSize += (dlc-1);
-                #if (0 != CONFIG_VWTP_NAV_ROUTING)
-                if (NULL != chPtr->cfg.appStatus)
-                {
-                    if (VWTP_OK != chPtr->cfg.appStatus())
-                    {
-                        chPtr->txFlags.ack = VWTP_TXTASK_ACK_NOTREADY; // RCRRP
-                    }
-                    else
-                    {
-                        chPtr->txFlags.ack = VWTP_TXTASK_ACK_READY; // Ack + rxIndication
-                    }
-                }
-                else 
-                #endif //CONFIG_VWTP_NAV_ROUTING
-                {
-                    chPtr->txFlags.ack = VWTP_TXTASK_ACK_READY; // Ack + rxIndication
-                }
-                chPtr->rxState = VWTP_ACK;
-            }
-            else 
-            {
-                // received single/last data frame while not expected
-                VwTp_sendClose(chPtr);
-            }
-        }
-        else 
-        {
-            // Wrong sequence number received
-            if (VWTP_IDLE == chPtr->rxState)
-            {
-                chPtr->seqCntRx = ((dataPtr[0]-1u) & 0x0Fu); // resync
-            }
-        }
-        xTaskResumeAll(); // End of critical section, interrupts enabled
-    }
-    else if ((0x20u == (dataPtr[0] & 0xF0u)) || (0u == (dataPtr[0] & 0xF0u)))
-    {
-        if ((VWTP_IDLE == chPtr->rxState) || (VWTP_WAIT == chPtr->rxState ))
-        {
-            if ((uint16_t)(sizeof(chPtr->rxBuffer) - chPtr->rxSize) < (uint16_t)(dlc - 1U))
-            {
-                VwTp_sendClose(chPtr);
-                return;
-            }
-
-            vTaskSuspendAll(); // Critical section, interrupts enabled
-            if ((dataPtr[0] & 0x0Fu) == ((chPtr->seqCntRx + 1u) & 0x0Fu))
-            {
-                chPtr->seqCntRx = (dataPtr[0] & 0x0Fu);
-                chPtr->rxTimeout = 0U;
-                chPtr->rxState = VWTP_WAIT; // more data expected
-                for(i=0;i<(dlc-1);i++)
-                {
-                    chPtr->rxBuffer[chPtr->rxSize + i] = dataPtr[i+1];
-                }
-                chPtr->rxSize += (dlc-1);
-                if (0 == (dataPtr[0] & 0xF0u))
-                {
-                    chPtr->txFlags.ack = VWTP_TXTASK_ACK_READY; // Ack + rxIndication
-                }
-            }
-            else 
-            {
-                // Wrong sequence number received
-            }
-            xTaskResumeAll(); // End of critical section, interrupts enabled
-        }
-        else 
-        {
-            //Not expected first or consecutive data frame received
-            VwTp_sendClose(chPtr);
-        }
-    }
-    else if ((0xB0u == (dataPtr[0] & 0xF0u)) || (0x90u == (dataPtr[0] & 0xF0u)))
-    {
-        vTaskSuspendAll(); // Critical section, interrupts enabled
-        if (VWTP_ACK == chPtr->txState)
-        {
-            chPtr->seqCntTx = (dataPtr[0] & 0x0Fu);
-            chPtr->ackSeqCntTx = (dataPtr[0] & 0x0Fu);
-            chPtr->txSize = 0;
-            chPtr->txOffset = 0;
-            chPtr->txState = VWTP_FINISHED; // txConfirmation
-        }
-        else 
-        {
-            //received ack when not expected
-        }
-        xTaskResumeAll(); // End of critical section, interrupts enabled
-    }
-    else if (0xA8u == dataPtr[0])
-    {
-        // Connection was terminated
-        if (VWTP_CONNECT != chPtr->txState)
-        {
-            VwTp_sendClose(chPtr);
-        }
-    }
-    else if (0xA4u == dataPtr[0])
-    {
-        // Break
-        if ((VWTP_WAIT == chPtr->txState) || (VWTP_ACK == chPtr->txState))
-        {
-            // Resend
-            vTaskSuspendAll(); // Critical section, interrupts enabled
-            chPtr->txOffset = 0;
-            if (chPtr->txSize > 0)
+            chPtr->txOffset = 0U;
+            if (chPtr->txSize > 0U)
             {
                 chPtr->seqCntTx = chPtr->ackSeqCntTx;
                 chPtr->txState = VWTP_WAIT;
@@ -495,234 +256,438 @@ static void VwTp_HandleRx(VwTp_ChannelType * chPtr,uint8_t dlc,uint8_t * dataPtr
             {
                 chPtr->txState = VWTP_IDLE;
             }
-            xTaskResumeAll(); // End of critical section, interrupts enabled
+            chPtr->txTimeout = 0U;
+        }
+        else
+        {
+            chPtr->txTimeout++;
         }
     }
     else
     {
-        // error case
-        VwTp_sendClose(chPtr);
+        chPtr->txTimeout = 0U;
     }
 }
 
-static void VwTp_sendAck(VwTp_ChannelType * const chPtr)
+static void VwTp_HandleRxTimeout(VwTp_ChannelType *const chPtr)
 {
-    uint8_t msg[1];
-    uint8_t ackSeq;
-    ackSeq = (chPtr->seqCntRx+1) & 0x0Fu;
-    msg[0] = 0xB0u | ackSeq; // ack, ready
-    if (CAN_OK == VwTp_DebugSend(chPtr->cfg.txId, sizeof(msg), msg))
+    if (VWTP_WAIT == chPtr->rxState)
     {
-        vTaskSuspendAll(); // Critical section, interrupts enabled
-        chPtr->ackSeqCntRx = chPtr->seqCntRx;
-        chPtr->txFlags.ack = 0u;
-        // reset states to receive the next msg
-        chPtr->rxState = VWTP_FINISHED;
-        xTaskResumeAll(); // End of critical section, interrupts enabled
-    }
-}
-#if (0 != CONFIG_VWTP_NAV_ROUTING)
-static void VwTp_sendAckNotReady(VwTp_ChannelType * const chPtr)
-{
-    uint8_t msg[1];
-    uint8_t ackSeq;
-    ackSeq = (chPtr->seqCntRx+1) & 0x0Fu;
-    msg[0] = 0x90u | ackSeq; // ack, not ready
-    if (CAN_OK == VwTp_DebugSend(chPtr->cfg.txId, sizeof(msg), msg))
-    {
-        vTaskSuspendAll(); // Critical section, interrupts enabled
-        chPtr->txFlags.ack = 0u;
-        // leave RX state in ACK, we need to send another ack to continue
-        xTaskResumeAll(); // End of critical section, interrupts enabled
-    }
-}
-#endif //CONFIG_VWTP_NAV_ROUTING
-static void VwTp_sendClose(VwTp_ChannelType * const chPtr)
-{
-    uint8_t tpClose[1] = {0xA8u};
-    status_t txStatus;
-
-    g_diagDebug.closeCount++;
-    g_diagDebug.lastCloseAtRxCount = g_diagDebug.rxFrameCount;
-    g_diagDebug.lastCloseRxId = g_diagDebug.lastRxId;
-    g_diagDebug.lastCloseRxFirstByte = g_diagDebug.lastRxData[0];
-    g_diagDebug.lastCloseRxState = (uint8_t)chPtr->rxState;
-    g_diagDebug.lastCloseTxState = (uint8_t)chPtr->txState;
-    g_diagDebug.lastCloseTxId = chPtr->cfg.txId;
-    
-    vTaskSuspendAll(); // Critical section, interrupts enabled
-    chPtr->seqCntTx = 0;
-    chPtr->seqCntRx = 0xFu;
-    chPtr->rxSize = 0;
-    chPtr->txSize = 0;
-    chPtr->rxState = VWTP_IDLE;
-    chPtr->txState = VWTP_CONNECT;
-    chPtr->txFlags.ack = 0;
-    xTaskResumeAll(); // End of critical section, interrupts enabled
-    // TX mailbox may still be busy with the previous frame; retry for a bounded time
-    for (uint16_t retry = 0U; retry < VWTP_CLOSE_TX_RETRIES; retry++)
-    {
-        txStatus = VwTp_DebugSend(chPtr->cfg.txId, sizeof(tpClose), tpClose);
-        if (kStatus_Fail != txStatus)
+        if (20U <= chPtr->rxTimeout)
         {
-            break;
+            chPtr->txFlags.brk = 1U;
+            chPtr->rxState = VWTP_IDLE;
+            chPtr->seqCntRx = chPtr->ackSeqCntRx;
+            chPtr->rxTimeout = 0U;
+        }
+        else
+        {
+            chPtr->rxTimeout++;
         }
     }
-    g_diagDebug.lastCloseTxStatus = (int32_t)txStatus;
-    // Reset diagnostics
+    else
+    {
+        chPtr->rxTimeout = 0U;
+    }
+}
+
+static void VwTp_HandleConnect(VwTp_ChannelType *chPtr, const uint8_t *dataPtr)
+{
+    DIAG_DBG_RECORD_CONNECT(dataPtr);
+
+    if ((0x00U == dataPtr[0]) && (0xD0U == dataPtr[1]) &&
+        (0U == (dataPtr[3] & 0x10U)) && (0U == (dataPtr[5] & 0x10U)))
+    {
+        chPtr->cfg.rxId = (uint16_t)(dataPtr[2] | ((uint16_t)dataPtr[3] << 8U));
+        chPtr->cfg.txId = (uint16_t)(dataPtr[4] | ((uint16_t)dataPtr[5] << 8U));
+        chPtr->rxState = VWTP_IDLE;
+        chPtr->txState = VWTP_IDLE;
+        chPtr->txDelayTicks = 0U;
+        chPtr->peerIpsTicks = 0U;
+        chPtr->peerBlockSize = chPtr->cfg.blockSize;
+        chPtr->peerAckTimeout = chPtr->cfg.ackTimeout;
+        chPtr->txFlags.params = VWTP_TPPARAMS_REQUEST;
+        CAN_SetDiagnosticDataRxId(chPtr->cfg.rxId);
+
+        DIAG_DBG_SET(lastConnectStatus, 1U);
+        DIAG_DBG_SET(negotiatedRxId, chPtr->cfg.rxId);
+        DIAG_DBG_SET(negotiatedTxId, chPtr->cfg.txId);
+    }
+}
+
+static void VwTp_HandleRx(VwTp_ChannelType *chPtr, uint8_t dlc, const uint8_t *dataPtr)
+{
+    const uint8_t pci = dataPtr[0];
+    const uint8_t pciType = pci & 0xF0U;
+
+    if ((0xA3U == pci) || (0xA0U == pci))
+    {
+        if (chPtr->txState == VWTP_CONNECT)
+        {
+            chPtr->txState = VWTP_IDLE;
+        }
+        chPtr->txFlags.params = VWTP_TPPARAMS_RESPONSE;
+    }
+    else if (0xA1U == pci)
+    {
+        if (dlc >= 6U)
+        {
+            if ((dataPtr[1] >= 1U) && (dataPtr[1] <= 15U))
+            {
+                chPtr->peerBlockSize = dataPtr[1];
+            }
+            if (dataPtr[2] != 0xFFU)
+            {
+                chPtr->peerAckTimeout = dataPtr[2];
+            }
+            if (dataPtr[4] != 0xFFU)
+            {
+                chPtr->peerIpsTicks = VwTp_DecodeTimeoutTicks(dataPtr[4]);
+            }
+        }
+        if (chPtr->txState == VWTP_IDLE)
+        {
+            chPtr->txState = VWTP_FINISHED;
+        }
+    }
+    else if (0x10U == pciType)
+    {
+        const uint8_t payloadLen = (uint8_t)(dlc - 1U);
+
+        if ((VWTP_WAIT == chPtr->rxState) &&
+            ((uint16_t)(sizeof(chPtr->rxBuffer) - chPtr->rxSize) < payloadLen))
+        {
+            VwTp_SendClose(chPtr);
+            return;
+        }
+
+        if ((pci & 0x0FU) == ((chPtr->seqCntRx + 1U) & 0x0FU))
+        {
+            chPtr->seqCntRx = pci & 0x0FU;
+            chPtr->rxTimeout = 0U;
+
+            if (VWTP_IDLE == chPtr->rxState)
+            {
+                chPtr->rxSize = payloadLen;
+                for (uint8_t i = 0U; i < payloadLen; i++)
+                {
+                    chPtr->rxBuffer[i] = dataPtr[i + 1U];
+                }
+                chPtr->txFlags.ack = VWTP_TXTASK_ACK_READY;
+                chPtr->rxState = VWTP_ACK;
+            }
+            else if (VWTP_WAIT == chPtr->rxState)
+            {
+                for (uint8_t i = 0U; i < payloadLen; i++)
+                {
+                    chPtr->rxBuffer[chPtr->rxSize + i] = dataPtr[i + 1U];
+                }
+                chPtr->rxSize += payloadLen;
+                chPtr->txFlags.ack = VWTP_TXTASK_ACK_READY;
+                chPtr->rxState = VWTP_ACK;
+            }
+            else
+            {
+                VwTp_SendClose(chPtr);
+            }
+        }
+        else if (VWTP_IDLE == chPtr->rxState)
+        {
+            chPtr->seqCntRx = (uint8_t)((pci - 1U) & 0x0FU);
+        }
+    }
+    else if ((0x20U == pciType) || (0x00U == pciType))
+    {
+        const uint8_t payloadLen = (uint8_t)(dlc - 1U);
+
+        if ((VWTP_IDLE == chPtr->rxState) || (VWTP_WAIT == chPtr->rxState))
+        {
+            if ((uint16_t)(sizeof(chPtr->rxBuffer) - chPtr->rxSize) < payloadLen)
+            {
+                VwTp_SendClose(chPtr);
+                return;
+            }
+
+            if ((pci & 0x0FU) == ((chPtr->seqCntRx + 1U) & 0x0FU))
+            {
+                chPtr->seqCntRx = pci & 0x0FU;
+                chPtr->rxTimeout = 0U;
+                chPtr->rxState = VWTP_WAIT;
+                for (uint8_t i = 0U; i < payloadLen; i++)
+                {
+                    chPtr->rxBuffer[chPtr->rxSize + i] = dataPtr[i + 1U];
+                }
+                chPtr->rxSize += payloadLen;
+                if (0x00U == pciType)
+                {
+                    chPtr->txFlags.ack = VWTP_TXTASK_ACK_READY;
+                }
+            }
+        }
+        else
+        {
+            VwTp_SendClose(chPtr);
+        }
+    }
+    else if ((0xB0U == pciType) || (0x90U == pciType))
+    {
+        if (VWTP_ACK == chPtr->txState)
+        {
+            const uint8_t ackSeq = (uint8_t)(pci & 0x0FU);
+            const uint8_t expectedNextSeq = (uint8_t)((chPtr->seqCntTx + 1U) & 0x0FU);
+
+            chPtr->txTimeout = 0U;
+            if (ackSeq == expectedNextSeq)
+            {
+                chPtr->seqCntTx = ackSeq;
+                chPtr->ackSeqCntTx = ackSeq;
+                chPtr->txSize = 0U;
+                chPtr->txOffset = 0U;
+                chPtr->txState = VWTP_FINISHED;
+                if (0x90U == pciType)
+                {
+                    VwTp_ArmTxDelay(chPtr);
+                }
+            }
+            else
+            {
+                /* Receiver rejected or missed the frame (e.g. 0x9x not-ready): rewind and resend after T3 */
+                chPtr->seqCntTx = ackSeq;
+                chPtr->ackSeqCntTx = ackSeq;
+                chPtr->txOffset = 0U;
+                if (chPtr->peerIpsTicks > 0U)
+                {
+                    VwTp_ArmTxDelay(chPtr);
+                }
+                else
+                {
+                    chPtr->txDelayTicks = 4U; /* 20 ms fallback backoff */
+                }
+                chPtr->txState = (chPtr->txSize > 0U) ? VWTP_WAIT : VWTP_IDLE;
+            }
+        }
+    }
+    else if (0xA8U == pci)
+    {
+        if (VWTP_CONNECT != chPtr->txState)
+        {
+            VwTp_SendClose(chPtr);
+        }
+    }
+    else if (0xA4U == pci)
+    {
+        if ((VWTP_WAIT == chPtr->txState) || (VWTP_ACK == chPtr->txState))
+        {
+            chPtr->txOffset = 0U;
+            if (chPtr->txSize > 0U)
+            {
+                chPtr->seqCntTx = chPtr->ackSeqCntTx;
+                chPtr->txState = VWTP_WAIT;
+            }
+            else
+            {
+                chPtr->txState = VWTP_IDLE;
+            }
+        }
+    }
+    else
+    {
+        VwTp_SendClose(chPtr);
+    }
+}
+
+static void VwTp_SendAck(VwTp_ChannelType *const chPtr)
+{
+    const uint8_t ackSeq = (uint8_t)((chPtr->seqCntRx + 1U) & 0x0FU);
+    const uint8_t msg[1] = {(uint8_t)(0xB0U | ackSeq)};
+
+    if (CAN_OK == VwTp_TransmitFrame(chPtr->cfg.txId, sizeof(msg), msg))
+    {
+        VwTp_ArmTxDelay(chPtr);
+        chPtr->ackSeqCntRx = chPtr->seqCntRx;
+        chPtr->txFlags.ack = 0U;
+        if (VWTP_ACK == chPtr->rxState)
+        {
+            chPtr->rxState = VWTP_FINISHED;
+        }
+    }
+}
+
+static void VwTp_SendClose(VwTp_ChannelType *const chPtr)
+{
+    const uint8_t tpClose[1] = {0xA8U};
+    const uint16_t closeTxId = chPtr->cfg.txId;
+    status_t txStatus;
+
+    DIAG_DBG_RECORD_CLOSE(chPtr->rxState, chPtr->txState, closeTxId);
+
+    chPtr->seqCntTx = 0U;
+    chPtr->ackSeqCntTx = 0U;
+    chPtr->seqCntRx = 0x0FU;
+    chPtr->ackSeqCntRx = 0U;
+    chPtr->rxSize = 0U;
+    chPtr->txSize = 0U;
+    chPtr->txOffset = 0U;
+    chPtr->txTimeout = 0U;
+    chPtr->txDelayTicks = 0U;
+    chPtr->peerIpsTicks = 0U;
+    chPtr->peerBlockSize = chPtr->cfg.blockSize;
+    chPtr->peerAckTimeout = chPtr->cfg.ackTimeout;
+    chPtr->txFlags.ack = 0U;
+    chPtr->txFlags.params = 0U;
+    chPtr->txFlags.brk = 0U;
+
     if (VWTP_DIAG == chPtr->cfg.mode)
     {
-        vTaskSuspendAll(); // Critical section, interrupts enabled
         chPtr->rxState = VWTP_CONNECT;
         chPtr->txState = VWTP_CONNECT;
-        chPtr->cfg.txId = 0x200u;
-        chPtr->cfg.rxId = 0;
-        xTaskResumeAll(); // End of critical section, interrupts enabled
+        chPtr->cfg.txId = 0x200U;
+        chPtr->cfg.rxId = 0U;
     }
+    else
+    {
+        chPtr->rxState = VWTP_IDLE;
+        chPtr->txState = VWTP_CONNECT;
+    }
+
+    txStatus = VwTp_TransmitFrame(closeTxId, sizeof(tpClose), tpClose);
+    DIAG_DBG_SET(lastCloseTxStatus, (int32_t)txStatus);
+    (void)txStatus;
+
     if (NULL != chPtr->cfg.txConfirmation)
     {
         chPtr->cfg.txConfirmation(VWTP_ERR);
     }
 }
 
-static void VwTp_sendTpParams(VwTp_ChannelType * const chPtr, uint8_t response)
+static void VwTp_SendTpParams(VwTp_ChannelType *const chPtr, uint8_t response)
 {
-    uint8_t tpParams[6];
-    
-    if (response < 2)
+    if (response < 2U)
     {
-        tpParams[0u] = 0xA0u | response; // params resp
-        tpParams[1u] = chPtr->cfg.blockSize; // msg num before ack
-        tpParams[2u] = chPtr->cfg.ackTimeout; // timing
-        tpParams[3u] = 0xFFu; // dummy
-        tpParams[4u] = chPtr->cfg.ips; // timing2
-        tpParams[5u] = 0xFFu; // dummy
-        g_diagDebug.tpParamsAttemptCount++;
-        g_diagDebug.lastTpParamsTxStatus = (int32_t)VwTp_DebugSend(chPtr->cfg.txId,
-                                                                   sizeof(tpParams),
-                                                                   tpParams);
-        if (g_diagDebug.lastTpParamsTxStatus == (int32_t)CAN_OK)
+        const uint8_t tpParams[6] = {
+            (uint8_t)(0xA0U | response),
+            chPtr->cfg.blockSize,
+            chPtr->cfg.ackTimeout,
+            0xFFU,
+            chPtr->cfg.ips,
+            0xFFU
+        };
+        status_t txStatus;
+
+        DIAG_DBG_INC(tpParamsAttemptCount);
+        txStatus = VwTp_TransmitFrame(chPtr->cfg.txId, sizeof(tpParams), tpParams);
+        DIAG_DBG_SET(lastTpParamsTxStatus, (int32_t)txStatus);
+        if (CAN_OK == txStatus)
         {
-            g_diagDebug.tpParamsTxSuccessCount++;
-            chPtr->txFlags.params = 0;
+            VwTp_ArmTxDelay(chPtr);
+            DIAG_DBG_INC(tpParamsTxSuccessCount);
+            chPtr->txFlags.params = 0U;
         }
     }
 }
 
-static void VwTp_sendBreak(VwTp_ChannelType * const chPtr)
+static void VwTp_SendBreak(VwTp_ChannelType *const chPtr)
 {
-    uint8_t msg[1];
-    
-    msg[0] = 0xA4u; // Break
-    if (CAN_OK == VwTp_DebugSend(chPtr->cfg.txId, sizeof(msg), msg))
+    const uint8_t msg[1] = {0xA4U};
+
+    if (CAN_OK == VwTp_TransmitFrame(chPtr->cfg.txId, sizeof(msg), msg))
     {
-        chPtr->txFlags.brk = 0;
+        VwTp_ArmTxDelay(chPtr);
+        chPtr->txFlags.brk = 0U;
     }
 }
 
-static void VwTp_HandleCallbacks(VwTp_ChannelType * const chPtr)
+static void VwTp_HandleCallbacks(VwTp_ChannelType *const chPtr)
 {
-    
     if (chPtr->rxState == VWTP_FINISHED)
     {
+        const uint16_t rxLen = chPtr->rxSize;
+
+        chPtr->rxSize = 0U;
+        chPtr->rxState = VWTP_IDLE;
         if (NULL != chPtr->cfg.rxIndication)
         {
-            chPtr->cfg.rxIndication(chPtr->rxBuffer,chPtr->rxSize);
+            chPtr->cfg.rxIndication(chPtr->rxBuffer, rxLen);
         }
-        vTaskSuspendAll(); // Critical section, interrupts enabled
-        chPtr->rxSize = 0u;
-        chPtr->rxState = VWTP_IDLE;
-        xTaskResumeAll(); // End of critical section, interrupts enabled
     }
+
     if (chPtr->txState == VWTP_FINISHED)
     {
+        chPtr->txState = VWTP_IDLE;
         if (NULL != chPtr->cfg.txConfirmation)
         {
             chPtr->cfg.txConfirmation(VWTP_OK);
         }
-        chPtr->txState = VWTP_IDLE;
     }
 }
 
-static void VwTp_HandleTx(VwTp_ChannelType * const chPtr)
+static void VwTp_HandleTx(VwTp_ChannelType *const chPtr)
 {
-    uint16_t tmp;
-    uint8_t dlc;
     uint8_t msg[8];
-    if ( VWTP_WAIT == chPtr->txState )
+
+    if (chPtr->txDelayTicks > 0U)
     {
-        if ((chPtr->txSize < 8u) || (((chPtr->txSize)-(chPtr->txOffset)) < 8u))
+        return;
+    }
+
+    if (VWTP_WAIT == chPtr->txState)
+    {
+        const uint16_t remaining = (uint16_t)(chPtr->txSize - chPtr->txOffset);
+
+        if (remaining < 8U)
         {
-            dlc = ((chPtr->txSize)-(chPtr->txOffset))+1u;
-            if (dlc != 1)
+            const uint8_t dlc = (uint8_t)(remaining + 1U);
+
+            if (dlc != 1U)
             {
-                msg[0] = 0x10u | chPtr->seqCntTx; // single frame or last frame
-                for (tmp=0;tmp<(dlc-1);tmp++)
+                msg[0] = (uint8_t)(0x10U | chPtr->seqCntTx);
+                for (uint8_t i = 0U; i < remaining; i++)
                 {
-                    msg[tmp+1] = chPtr->txBuffer[tmp+(chPtr->txOffset)];
+                    msg[i + 1U] = chPtr->txBuffer[chPtr->txOffset + i];
                 }
-                if (CAN_OK == VwTp_DebugSend(chPtr->cfg.txId, dlc, msg))
+                if (CAN_OK == VwTp_TransmitFrame(chPtr->cfg.txId, dlc, msg))
                 {
+                    VwTp_ArmTxDelay(chPtr);
                     chPtr->txState = VWTP_ACK;
                 }
             }
             else
             {
-                msg[0] = 0xA3; // alive check
-                if (CAN_OK == VwTp_DebugSend(chPtr->cfg.txId, dlc, msg))
+                msg[0] = 0xA3U; /* Alive check */
+                if (CAN_OK == VwTp_TransmitFrame(chPtr->cfg.txId, dlc, msg))
                 {
+                    VwTp_ArmTxDelay(chPtr);
                     chPtr->txState = VWTP_FINISHED;
                 }
             }
         }
         else
         {
-            dlc = 8;
-            msg[0] = 0x20u | chPtr->seqCntTx; // consecutive frame
-            for (tmp=0;tmp<7u;tmp++)
+            msg[0] = (uint8_t)(0x20U | chPtr->seqCntTx);
+            for (uint8_t i = 0U; i < 7U; i++)
             {
-                msg[tmp+1u] = chPtr->txBuffer[tmp+(chPtr->txOffset)];
+                msg[i + 1U] = chPtr->txBuffer[chPtr->txOffset + i];
             }
-            if (CAN_OK == VwTp_DebugSend(chPtr->cfg.txId, dlc, msg))
+            if (CAN_OK == VwTp_TransmitFrame(chPtr->cfg.txId, 8U, msg))
             {
-                chPtr->txOffset += 7u;
-                if (chPtr->seqCntTx < 0xFu)
-                {
-                    chPtr->seqCntTx++;
-                }
-                else
-                {
-                    chPtr->seqCntTx = 0u;
-                }
+                VwTp_ArmTxDelay(chPtr);
+                chPtr->txOffset += 7U;
+                chPtr->seqCntTx = (uint8_t)((chPtr->seqCntTx + 1U) & 0x0FU);
             }
         }
     }
-    else if ((VWTP_IDLE == chPtr->txState) && (0 != chPtr->txFlags.ack))
+    else if ((VWTP_IDLE == chPtr->txState) && (0U != chPtr->txFlags.ack))
     {
-        #if (0 != CONFIG_VWTP_NAV_ROUTING)
-        if (VWTP_TXTASK_ACK_READY == chPtr->txFlags.ack)
-        {
-            #endif //CONFIG_VWTP_NAV_ROUTING
-            VwTp_sendAck(chPtr);
-            #if (0 != CONFIG_VWTP_NAV_ROUTING)
-        }
-        else
-        {
-            VwTp_sendAckNotReady(chPtr);
-        }
-        #endif //CONFIG_VWTP_NAV_ROUTING
+        VwTp_SendAck(chPtr);
     }
-    else if ((VWTP_IDLE == chPtr->txState) && (0 != chPtr->txFlags.brk))
+    else if ((VWTP_IDLE == chPtr->txState) && (0U != chPtr->txFlags.brk))
     {
-        VwTp_sendBreak(chPtr);
+        VwTp_SendBreak(chPtr);
     }
-    else if (((VWTP_IDLE == chPtr->txState) || (VWTP_CONNECT == chPtr->txState)) && (0 != chPtr->txFlags.params))
+    else if (((VWTP_IDLE == chPtr->txState) || (VWTP_CONNECT == chPtr->txState)) &&
+             (0U != chPtr->txFlags.params))
     {
-        VwTp_sendTpParams(chPtr, (chPtr->txFlags.params & VWTP_TPPARAMS_MASK));
-    }
-    else
-    {
-        // No task to do
+        VwTp_SendTpParams(chPtr, (uint8_t)(chPtr->txFlags.params & VWTP_TPPARAMS_MASK));
     }
 }
 

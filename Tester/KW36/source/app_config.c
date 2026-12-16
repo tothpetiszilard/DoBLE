@@ -21,11 +21,7 @@
 ************************************************************************************/
 #include "gap_interface.h"
 #include "ble_constants.h"
-#if !defined(MULTICORE_APPLICATION_CORE) || (!MULTICORE_APPLICATION_CORE)
 #include "gatt_db_handles.h"
-#else
-#include "dynamic_gatt_database.h"
-#endif
 
 /************************************************************************************
 *************************************************************************************
@@ -139,15 +135,7 @@ gapSmpKeys_t gSmpKeys = {
 
 /* Device Security Requirements */
 static gapSecurityRequirements_t        masterSecurity = gGapDefaultSecurityRequirements_d;
-static gapServiceSecurityRequirements_t serviceSecurity[2] = {
-  {
-    .requirements = {
-        .securityModeLevel = gSecurityMode_1_Level_3_c,
-        .authorization = FALSE,
-        .minimumEncryptionKeySize = gDefaultEncryptionKeySize_d
-    },
-    .serviceHandle = (uint16_t)service_battery
-  },
+static gapServiceSecurityRequirements_t serviceSecurity[1] = {
   {
     .requirements = {
         .securityModeLevel = gSecurityMode_1_Level_3_c,
@@ -160,6 +148,6 @@ static gapServiceSecurityRequirements_t serviceSecurity[2] = {
 
 gapDeviceSecurityRequirements_t deviceSecurityRequirements = {
     .pMasterSecurityRequirements    = (void*)&masterSecurity,
-    .cNumServices                   = 2,
+    .cNumServices                   = 1,
     .aServiceSecurityRequirements   = (void*)serviceSecurity
 };
