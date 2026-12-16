@@ -1,6 +1,9 @@
 # DoBLE
 Diagnostics over BLE
 
+For ECU identification and live measurement blocks, see the
+[portable diagnostic tester](DiagnosticTester/README.md).
+
 ## Build a flashable KW36 image
 
 Build and merge the DoBLE application with the MCUXpresso OTAP bootloader:
