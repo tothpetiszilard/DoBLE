@@ -14,6 +14,7 @@ from labels import decode_coding, find_label_file, load_labels
 
 
 IDENTIFICATION = (0x1A, 0x9B)
+GATEWAY_CODING = (0x1A, 0x9A)
 HARDWARE_ID = (0x1A, 0x91)
 READ_DTCS = (0x18, 0x02, 0xFF, 0x00)
 CLEAR_DTCS = (0x14, 0xFF, 0x00)
@@ -66,6 +67,20 @@ def vw_software_id(data):
     return None
 
 
+def workshop_id(data):
+    shop = int.from_bytes(data, "big")
+    return f"WSC: {shop & 0x1FFFF:05d} {(shop >> 17) & 0x3FF:03d} {shop >> 27:05d}"
+
+
+def gateway_coding(data, revision):
+    # 1K0 907 530 P: workshop ID, revision, coding type, length including itself, coding, terminator.
+    if len(data) != 22 or data[10:12] != b"\x10\x0a" or data[-1] != 0xFF:
+        raise ValueError("Unexpected gateway long-coding record")
+    if data[6:10] != revision.encode("ascii"):
+        raise ValueError("Gateway coding revision does not match ECU ID")
+    return workshop_id(data[:6]), data[12:-1].hex().upper()
+
+
 def vw_identity_details(data):
     # Short coding follows the VW software ID, then a packed workshop identifier.
     software = vw_software_id(data)
@@ -76,8 +91,7 @@ def vw_identity_details(data):
     if len(data) < 26 or data[16] != 3:
         return f"{identity}  (coding and WSC format not recognized)", ""
     coding = int.from_bytes(data[17:20], "big")
-    shop = int.from_bytes(data[20:26], "big")
-    return (f"{identity}  WSC: {shop & 0x1FFFF:05d} {(shop >> 17) & 0x3FF:03d} {shop >> 27:05d}", f"{coding:07d}")
+    return f"{identity}  {workshop_id(data[20:26])}", f"{coding:07d}"
 
 
 def hardware_part_number(data):
@@ -255,8 +269,14 @@ class DemoBridge:
         elif request == CLEAR_DTCS:
             self.cleared.add(ecu)
             response = "54 FF 00"
+        elif ecu == 0x1F and request == HARDWARE_ID:
+            response = "5A910E7F00501A1E5003F007FD05DD03FF"
         elif request == HARDWARE_ID:
             response = "5A 91 08 44 45 4D 4F 2D 48 57 FF"
+        elif ecu == 0x1F and request == IDENTIFICATION:
+            response = "5A9B314B3039303735333050202030313932100000000181C8F630394A3533335F5F476174657761792020207F005020"
+        elif ecu == 0x1F and request == GATEWAY_CODING:
+            response = "5A9A0181C8F6303930313932100AE9827F46500602F102FF"
         else:
             service, parameter = request
             if request == IDENTIFICATION:
@@ -290,6 +310,7 @@ class Tester:
         self.identity = tk.StringVar(value="Not read")
         self.id_details = tk.StringVar()
         self.coding = self.coding_ecu = ""
+        self.gateway_revision = None
         self.hardware_id = tk.StringVar()
         self.ecu = tk.StringVar(value="07 - Instrument cluster")
         root.title("DoBLE Diagnostic Tester" + (" - DEMO" if demo else " - BENCH" if bench else ""))
@@ -404,6 +425,7 @@ class Tester:
         self.populate_blocks()
 
     def reset_identity(self):
+        self.gateway_revision = None
         self.identity.set("Not read")
         self.id_details.set("")
         self.hardware_id.set("")
@@ -423,10 +445,15 @@ class Tester:
             self.status.set("Read ECU ID for the selected ECU before decoding its coding.")
             return
         window = tk.Toplevel(self.root)
-        window.title(f"Short coding {self.coding} - ECU {self.last_ecu:02X}")
+        kind = "Long" if self.gateway_revision else "Short"
+        window.title(f"{kind} coding {self.coding} - ECU {self.last_ecu:02X}")
         report = ScrolledText(window, width=76, height=20, padx=8, pady=8, wrap="word")
         report.pack(fill="both", expand=True)
-        if self.coding_labels:
+        if self.gateway_revision:
+            rows = [f"Byte {index}:  {byte:02X}    {byte:08b}"
+                    for index, byte in enumerate(bytes.fromhex(self.coding))]
+            text = f"Long coding: {self.coding}\n\nHex and binary (bits 7 to 0)\n" + "\n".join(rows)
+        elif self.coding_labels:
             decoded = decode_coding(self.coding, self.coding_labels)
             summary = "\n".join(decoded) or "No supported short-coding masks found in this LBL."
             text = f"{self.label_path.name}\n\n{summary}\n\nLBL reference:\n" + "\n".join(self.coding_labels)
@@ -698,6 +725,7 @@ class Tester:
 
     def read_id(self):
         if self.send(*IDENTIFICATION):
+            self.gateway_revision = None
             self.identity.set("Reading...")
             self.id_details.set("")
             self.set_coding("")
@@ -831,6 +859,11 @@ class Tester:
             elif request == HARDWARE_ID:
                 self.hardware_id.set("HW: " + hardware_part_number(reply_data(payload, service, parameter)))
                 self.status.set("Hardware part number received.")
+            elif request == GATEWAY_CODING:
+                shop, coding = gateway_coding(reply_data(payload, service, parameter), self.gateway_revision)
+                self.id_details.set(f"{self.id_details.get()}  {shop}")
+                self.set_coding(coding)
+                self.status.set("Gateway long coding and WSC received.")
             elif request == IDENTIFICATION:
                 data = reply_data(payload, service, parameter)
                 self.identity.set(ascii_id(data))
@@ -847,6 +880,11 @@ class Tester:
                 if part is None and self.label_path is None:
                     self.label_status.set("ECU ID has no recognized part number. Use Load LBL...")
                 self.populate_blocks(clear_results=changed)
+                if self.last_ecu == 0x1F and part == "1K0907530P" and data[16:17] == b"\x10":
+                    self.gateway_revision = software[1]
+                    self.id_details.set(f"SW: {part}  Rev: {self.gateway_revision}")
+                    if self.send(*GATEWAY_CODING):
+                        self.status.set("Reading gateway long coding and WSC...")
             else:
                 data = reply_data(payload, service, parameter)
                 self.payloads[str(parameter)] = data
@@ -865,6 +903,9 @@ class Tester:
                     self.populate_blocks(clear_results=True)
             elif request == HARDWARE_ID:
                 self.hardware_id.set("Hardware part number unavailable")
+            elif request == GATEWAY_CODING:
+                self.set_coding("")
+                self.id_details.set(f"{self.id_details.get()}  (long coding and WSC unavailable)")
             elif service == 0x21:
                 self.payloads.pop(str(parameter), None)
                 self.set_block_values(str(parameter), str(error))

@@ -55,6 +55,7 @@ private final class BLEBridge: NSObject, CBCentralManagerDelegate, CBPeripheralD
             && (ecu == 0x01 || ecu == 0x07) && request == [0x14, 0xFF, 0x00]
         guard (service == 0x21 && request.count == 2) ||
               request == [0x1A, 0x9B] || request == [0x1A, 0x91] ||
+              (ecu == 0x1F && request == [0x1A, 0x9A]) ||
               request == [0x18, 0x02, 0xFF, 0x00] || benchClear else {
             fail("Unsupported diagnostic request. DTC clearing requires bench mode and ECU 01 or 07.")
         }

@@ -10,7 +10,7 @@ from labels import decode_coding, find_label_file, load_labels
 
 from tester import (
     CLEAR_DTCS, READ_DTCS, Tester, ascii_id, block_fields, decode_field, dtc_records,
-    hardware_part_number, positive_data, reply_data, vw_identity_details,
+    gateway_coding, hardware_part_number, positive_data, reply_data, vw_identity_details,
 )
 
 
@@ -82,6 +82,14 @@ class LabelTests(unittest.TestCase):
 
 
 class ReplyTests(unittest.TestCase):
+    def test_gateway_rejects_inconsistent_coding_records(self):
+        data = bytes.fromhex("0181C8F6303930313932100AE9827F46500602F102FF")
+        for invalid in (data[:-1], data[:11] + b"\x09" + data[12:], data[:-1] + b"\x00"):
+            with self.assertRaisesRegex(ValueError, "record"):
+                gateway_coding(invalid, "0192")
+        with self.assertRaisesRegex(ValueError, "revision"):
+            gateway_coding(data, "0193")
+
     def test_identification_strips_header_and_shows_nonprintable_bytes(self):
         self.assertEqual(ascii_id(reply_data(b"\x5a\x9b8P0\xff930\0", 0x1A, 0x9B)), "8P0.930")
 
@@ -158,6 +166,33 @@ class ReplyTests(unittest.TestCase):
 
 
 class DemoGUI(unittest.TestCase):
+    def test_gateway_id_follows_up_for_long_coding_and_keeps_id_on_failure(self):
+        try:
+            root = tk.Tk()
+        except tk.TclError as error:
+            self.skipTest(f"No Tk display: {error}")
+        root.withdraw()
+        tester = Tester(root, demo=True)
+        self.addCleanup(tester.exit)
+        tester.ecu.set("1F")
+        tester.reset_blocks()
+        tester.toggle_connection()
+        tester.read_events()
+        with patch.object(tester.bridge, "send", wraps=tester.bridge.send) as send:
+            tester.read_id()
+            tester.read_events()
+            send.assert_called_with(0x1F, 0x1A, 0x9A)
+        self.assertEqual(tester.coding, "E9827F46500602F102")
+        self.assertEqual(tester.id_details.get(), "SW: 1K0907530P  Rev: 0192  WSC: 12345 123 12345")
+        tester.read_id()
+        with patch.object(tester.bridge, "send"):
+            tester.read_events()
+        tester.finish_read("OK", "7F 1A 12")
+        self.assertFalse(tester.coding)
+        self.assertIn("SW: 1K0907530P", tester.id_details.get())
+        self.assertIn("unavailable", tester.id_details.get())
+        self.assertIn("0x12", tester.status.get())
+
     def test_identification_switches_labels_without_leaking_manual_override(self):
         try:
             root = tk.Tk()

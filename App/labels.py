@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 
 
 LABEL_ALIASES = {
+    "1K0907530P": ("1K0-907-530-V3",),
     "03G906021JH": ("03G-906-021-BMM", "03G-906-021-BMM-8P-Dash"),
     "8P0920931E": ("8P0-920-xxx-17-MY8",),
 }

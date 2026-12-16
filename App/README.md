@@ -40,6 +40,16 @@ the original label definitions, flags unrecognized values, and does not send
 any requests or write coding. Use **Load LBL...** if the current file has no
 coding definitions or does not match the ECU.
 
+For gateway `1K0 907 530 P`, enter `1F` as the TP2.0 address (not VCDS
+address `19`) and click **Read ECU ID**. When the ID indicates long coding,
+the tester reads `1A 9A` for the nine coding bytes and WSC. Click **Coding**
+to inspect hex and binary values without an LBL. The plaintext `1K-19.lbl`
+is a redirect index: it confirms the nine-byte format for this part and
+points to `1K0-907-530-V3.clb`, but contains no bit descriptions. The tester
+does not read encrypted CLB files or display named long-coding options.
+Demo mode replays the gateway identification capture at `1F`; live gateway
+operation has not been verified.
+
 **Read DTCs** shows the stored codes and their status bytes in hex. Save the
 results before clearing. For bench ECUs `01` and `07`, launch with `--bench` to
 enable **Clear DTCs...** and confirm the target in the prompt. Clearing can
@@ -86,7 +96,7 @@ python3 -m unittest discover -s App
 The macOS helper owns the BLE handshake, L2CAP framing, and timeouts. Its
 line-oriented standard I/O interface reports `READY`, then accepts an ECU
 address followed by the request bytes in space-separated hex. It supports
-identification (`1A 9B`, `1A 91`), local-identifier reads (`21 xx`), DTC
+identification (`1A 9B`, `1A 91`, plus `1A 9A` on `1F`), local-identifier reads (`21 xx`), DTC
 reading (`18 02 FF 00`), and bench-only clearing (`14 FF 00`, reply `54 FF 00`).
 Replies are `OK <hex KWP reply>` or `STATUS <decimal KW36 status>`; a
 transport or protocol error emits `ERR <message>` and exits.
