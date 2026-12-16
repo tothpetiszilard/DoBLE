@@ -95,8 +95,8 @@ private final class BLEBridge: NSObject, CBCentralManagerDelegate, CBPeripheralD
             guard input.count >= 17 else { return }
             let reply = Array(input.prefix(17))
             guard Array(reply.prefix(4)) == Array(hello.prefix(4)), reply[4] == 0x81,
-                  reply[5...10].elementsEqual(hello[5...10]), reply[11] == 1, reply[16] == 0 else {
-                fail("KW36 rejected the BLE handshake or returned an incompatible reply.")
+                  reply[5...10].elementsEqual(hello[5...10]), (reply[11] == 1 || reply[11] == 2), reply[16] == 0 else {
+                fail("DoBLE device rejected the BLE handshake or returned an incompatible reply.")
             }
             input.removeFirst(17)
             timeout?.cancel()
@@ -137,7 +137,7 @@ private final class BLEBridge: NSObject, CBCentralManagerDelegate, CBPeripheralD
     func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral,
                         advertisementData: [String: Any], rssi RSSI: NSNumber) {
         let name = advertisementData[CBAdvertisementDataLocalNameKey] as? String ?? peripheral.name
-        guard self.peripheral == nil, name == "KW36_DOBLE" else { return }
+        guard self.peripheral == nil, (name == "KW36_DOBLE" || name == "ESP32_DOBLE") else { return }
         self.peripheral = peripheral
         central.stopScan()
         central.connect(peripheral)

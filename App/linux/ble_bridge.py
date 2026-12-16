@@ -53,8 +53,8 @@ class Bridge:
         self.channel.sendall(HELLO)
         reply = self.receive(17)
         if (reply[:4] != HELLO[:4] or reply[4] != 0x81 or reply[5:11] != HELLO[5:11]
-                or reply[11] != 1 or reply[16] != 0):
-            raise ValueError("KW36 rejected the BLE handshake or returned an incompatible reply.")
+                or reply[11] not in (1, 2) or reply[16] != 0):
+            raise ValueError("DoBLE device rejected the BLE handshake or returned an incompatible reply.")
         if self.input:
             raise ValueError("Unexpected data from the KW36.")
 
@@ -153,7 +153,10 @@ async def ensure_bonded(device_path, props):
         bus.disconnect()
 
 
-async def find_connected_device(name="KW36_DOBLE"):
+SUPPORTED_NAMES = ("KW36_DOBLE", "ESP32_DOBLE")
+
+
+async def find_connected_device(names=SUPPORTED_NAMES):
     from dbus_fast import BusType, Message, MessageType
     from dbus_fast.aio import MessageBus
 
@@ -171,7 +174,7 @@ async def find_connected_device(name="KW36_DOBLE"):
             if not device:
                 continue
             props = {key: value.value for key, value in device.items()}
-            if props.get("Name") == name or props.get("Alias") == name:
+            if props.get("Name") in names or props.get("Alias") in names:
                 if props.get("Connected"):
                     return path, props
         return None
@@ -184,7 +187,7 @@ async def discover():
         from bleak import BleakScanner
     except ImportError:
         raise RuntimeError("Bleak is required. Install it with: python3 -m pip install bleak") from None
-    connected = await find_connected_device("KW36_DOBLE")
+    connected = await find_connected_device(SUPPORTED_NAMES)
     if connected is not None:
         path, props = connected
         await ensure_bonded(path, props)
@@ -192,9 +195,12 @@ async def discover():
         if address:
             address_type = props.get("AddressType", "public")
             return address, 2 if address_type == "random" else 1
-    device = await BleakScanner.find_device_by_name("KW36_DOBLE", timeout=25)
+    device = await BleakScanner.find_device_by_filter(
+        lambda d, adv: (d.name in SUPPORTED_NAMES) or (adv.local_name in SUPPORTED_NAMES),
+        timeout=25,
+    )
     if device is None:
-        raise TimeoutError("Timed out finding KW36_DOBLE.")
+        raise TimeoutError("Timed out finding KW36_DOBLE or ESP32_DOBLE.")
     props = device.details.get("props", {})
     await ensure_bonded(device.details.get("path"), props)
     address_type = props.get("AddressType", "public")

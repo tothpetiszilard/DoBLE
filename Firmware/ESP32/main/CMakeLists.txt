@@ -1,0 +1,18 @@
+idf_component_register(
+    SRCS
+        "main.c"
+        "doble_l2cap.c"
+        "can_twai.c"
+        "diagcore.c"
+        "kwp.c"
+        "vwtp.c"
+        "vwtp_cfg.c"
+    INCLUDE_DIRS
+        "."
+    REQUIRES
+        bt
+        nvs_flash
+        esp_driver_twai
+        esp_driver_gpio
+        esp_rom
+)

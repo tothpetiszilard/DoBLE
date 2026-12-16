@@ -71,6 +71,14 @@ class LinuxBridgeTests(unittest.TestCase):
         self.assertEqual(channel.sendall.call_args_list[1].args,
                          (bytes.fromhex("44 42 4c 45 03 01 07 02 1a 9b"),))
 
+    def test_esp32_handshake_accepted(self):
+        channel = Mock()
+        esp32_reply = HELLO[:4] + b"\x81" + HELLO[5:] + b"\x02\x00\x01\x00\x01\x00"
+        channel.recv.return_value = esp32_reply
+        bridge = Bridge(channel)
+        bridge.handshake()
+        self.assertEqual(channel.sendall.call_args_list, [((HELLO,), {})])
+
     def test_repeated_handshake_keeps_idle_channel_valid(self):
         channel = Mock()
         hello_reply = HELLO[:4] + b"\x81" + HELLO[5:] + b"\x01\x00\x00\x00\x00\x00"

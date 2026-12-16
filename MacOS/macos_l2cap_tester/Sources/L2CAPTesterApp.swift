@@ -4,7 +4,7 @@ import Foundation
 import SwiftUI
 
 private let echoPsm = CBL2CAPPSM(0x004F)
-private let targetName = "KW36_DOBLE"
+private let supportedTargetNames: Set<String> = ["KW36_DOBLE", "ESP32_DOBLE"]
 private let canModeCommandHeader = Data([0x43, 0x41, 0x4E, 0x01])
 private let handshakeResponseLength = 17
 private let diagnosticResponseHeaderLength = 10
@@ -19,6 +19,7 @@ private let handshakeProtocolMajor: UInt8 = 1
 private let handshakeProtocolMinor: UInt8 = 0
 private let handshakeClientMacOS: UInt8 = 1
 private let handshakeDeviceKW36: UInt8 = 1
+private let handshakeDeviceESP32: UInt8 = 2
 private let handshakeCapabilityCAN: UInt8 = 0x01
 private let handshakeCapabilityCANFD: UInt8 = 0x02
 
@@ -172,7 +173,7 @@ private struct ContentView: View {
                 } label: {
                     HStack {
                         Text(device.name)
-                            .fontWeight(device.name == targetName ? .semibold : .regular)
+                            .fontWeight(supportedTargetNames.contains(device.name) ? .semibold : .regular)
                         Spacer()
                         Text("\(device.rssi) dBm")
                             .foregroundStyle(.secondary)
@@ -180,10 +181,10 @@ private struct ContentView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .disabled(!bluetooth.canConnect || device.name != targetName)
+                .disabled(!bluetooth.canConnect || !supportedTargetNames.contains(device.name))
             }
 
-            Text("Connect to KW36_DOBLE on PSM 0x004F. Diagnostics use TP2.0/KWP2000 over classic CAN at 500 kbps; the session starts on the first DID or raw KWP request and ends on disconnect.")
+            Text("Connect to KW36_DOBLE or ESP32_DOBLE on PSM 0x004F. Diagnostics use TP2.0/KWP2000 over classic CAN at 500 kbps; the session starts on the first DID or raw KWP request and ends on disconnect.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -217,6 +218,7 @@ private final class BluetoothController: NSObject, ObservableObject {
     private var outputOffset = 0
     private var pendingCANMode: CANMode?
     private var handshakeComplete = false
+    private var peerSupportsCANFD = false
     private var pendingHandshake = false
     private var clientVersion: [UInt8] = []
     private var handshakeTimeout: DispatchWorkItem?
@@ -236,8 +238,8 @@ private final class BluetoothController: NSObject, ObservableObject {
     }
 
     var canSendCANModeCommand: Bool {
-        channel != nil && handshakeComplete && pendingCANMode == nil && pendingDiagnostic == nil &&
-            !pendingCANPoll && pendingOutput.isEmpty && !diagnosticSessionActive
+        channel != nil && handshakeComplete && peerSupportsCANFD && pendingCANMode == nil &&
+            pendingDiagnostic == nil && !pendingCANPoll && pendingOutput.isEmpty && !diagnosticSessionActive
     }
 
     var canSendDiagnosticCommand: Bool {
@@ -257,7 +259,7 @@ private final class BluetoothController: NSObject, ObservableObject {
         }
 
         devices.removeAll()
-        status = "Scanning for \(targetName)…"
+        status = "Scanning for DoBLE devices…"
         isScanning = true
         central.scanForPeripherals(withServices: nil)
     }
@@ -266,12 +268,12 @@ private final class BluetoothController: NSObject, ObservableObject {
         central.stopScan()
         isScanning = false
         if activePeripheral == nil {
-            if devices.contains(where: { $0.name == targetName }) {
-                status = "Select \(targetName) to connect."
+            if devices.contains(where: { supportedTargetNames.contains($0.name) }) {
+                status = "Select a DoBLE device to connect."
             } else if devices.isEmpty {
                 status = "No BLE devices found."
             } else {
-                status = "Saw \(devices.count) BLE device(s), but no \(targetName)."
+                status = "Saw \(devices.count) BLE device(s), but no DoBLE device."
             }
         }
     }
@@ -317,6 +319,7 @@ private final class BluetoothController: NSObject, ObservableObject {
         pendingCANMode = nil
         pendingDiagnostic = nil
         handshakeComplete = false
+        peerSupportsCANFD = false
         pendingHandshake = false
         clientVersion.removeAll()
         inputBuffer.removeAll()
@@ -528,13 +531,19 @@ private final class BluetoothController: NSObject, ObservableObject {
                 failTransfer("KW36 handshake did not echo the macOS client type.")
                 return
             }
-            guard response[11] == handshakeDeviceKW36 else {
+            let deviceName: String
+            switch response[11] {
+            case handshakeDeviceKW36:
+                deviceName = "KW36"
+            case handshakeDeviceESP32:
+                deviceName = "ESP32"
+            default:
                 failTransfer("peer reported an unknown microcontroller type (\(response[11])).")
                 return
             }
             guard response[16] == 0 else {
                 let reason = response[16] == 1 ? "protocol version" : "client type"
-                failTransfer("KW36 rejected the handshake because of an unsupported \(reason).")
+                failTransfer("\(deviceName) rejected the handshake because of an unsupported \(reason).")
                 return
             }
 
@@ -545,9 +554,10 @@ private final class BluetoothController: NSObject, ObservableObject {
             ].compactMap { $0 }.joined(separator: ", ")
             let appVersion = clientVersion.map(String.init).joined(separator: ".")
             handshakeComplete = true
+            peerSupportsCANFD = (response[15] & handshakeCapabilityCANFD) != 0
             pendingHandshake = false
-            handshakeSummary = "Mac app \(appVersion) ↔ KW36 firmware \(firmwareVersion) · protocol \(response[5]).\(response[6]) · \(capabilities)"
-            status = "PASS: handshake complete with KW36."
+            handshakeSummary = "Mac app \(appVersion) ↔ \(deviceName) firmware \(firmwareVersion) · protocol \(response[5]).\(response[6]) · \(capabilities)"
+            status = "PASS: handshake complete with \(deviceName)."
             return
         }
 
@@ -841,7 +851,7 @@ extension BluetoothController: CBCentralManagerDelegate {
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         switch central.state {
         case .poweredOn:
-            status = "Bluetooth ready. Scan for \(targetName)."
+            status = "Bluetooth ready. Scan for KW36_DOBLE or ESP32_DOBLE."
         case .poweredOff:
             status = "Bluetooth is off."
         case .unauthorized:
@@ -872,10 +882,10 @@ extension BluetoothController: CBCentralManagerDelegate {
         } else {
             devices.append(device)
         }
-        if name == targetName {
-            status = "Found \(targetName). Select it to connect."
+        if supportedTargetNames.contains(name) {
+            status = "Found \(name). Select it to connect."
         } else {
-            status = "Scanning… \(devices.count) BLE device(s) found; waiting for \(targetName)."
+            status = "Scanning… \(devices.count) BLE device(s) found; waiting for DoBLE device."
         }
     }
 
