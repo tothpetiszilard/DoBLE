@@ -4,7 +4,6 @@
 #include <stddef.h>
 
 #define KWP_SID_SESSION      (0x10U)
-#define KWP_SID_RID          (0x31U)
 #define KWP_SID_RECUID       (0x1AU)
 #define KWP_SID_POSRESP      (0x40U)
 #define KWP_SID_NEGRESP      (0x7FU)
@@ -26,7 +25,6 @@ typedef enum
     KWP_INIT = 1,
     KWP_SESSION = 0x10U,
     KWP_ECUID = 0x1AU,
-    KWP_ROUTINE = 0x31U,
     KWP_REQUEST = 0x80U,
     KWP_READY = 0x81U,
     KWP_CLOSE = 0xFFU
@@ -52,7 +50,6 @@ static uint16_t kwpTimeout = 0U;
 
 static void Kwp_StartSession(uint8_t sessionId);
 static void Kwp_ReadEcuId(uint8_t idOption);
-static void Kwp_StartRoutine(uint8_t rid, uint16_t rEntOpt);
 static void Kwp_SendRequest(void);
 
 Kwp_ReturnType Kwp_Init(void)
@@ -251,10 +248,6 @@ void Kwp_Process(void)
                 break;
 
             case KWP_ECUID:
-                Kwp_StartRoutine(0xB8U, 0x0000U);
-                break;
-
-            case KWP_ROUTINE:
                 diagStage = KWP_READY;
                 break;
 
@@ -434,20 +427,6 @@ static void Kwp_ReadEcuId(uint8_t idOption)
     {
         commandStatus = KWP_INPROGRESS;
         diagStage = KWP_ECUID;
-    }
-}
-
-static void Kwp_StartRoutine(uint8_t rid, uint16_t rEntOpt)
-{
-    uint8_t msg[6] = {
-        0x00U, 0x04U, KWP_SID_RID, rid,
-        (uint8_t)rEntOpt, (uint8_t)(rEntOpt >> 8U)
-    };
-
-    if (KWP_TP_OK == Kwp_SendTp(msg))
-    {
-        commandStatus = KWP_INPROGRESS;
-        diagStage = KWP_ROUTINE;
     }
 }
 

@@ -49,6 +49,7 @@ static void StartEcuIdentification(void)
 
 static void TestPendingKeepsSessionOpen(uint8_t lengthHigh)
 {
+    const uint8_t request[] = {0x21U, 0x00U};
     uint8_t pending[] = {lengthHigh, 0x03U, 0x7FU, 0x1AU, 0x78U};
     uint8_t finalReply[2U + 0x30U] = {0x00U, 0x30U, 0x5AU, 0x9BU};
 
@@ -68,7 +69,10 @@ static void TestPendingKeepsSessionOpen(uint8_t lengthHigh)
     Kwp_Receive(finalReply, sizeof(finalReply));
     Kwp_Process();
     assert(closeCount == 0U);
-    assert(sentSid == 0x31U); /* Setup proceeds only on the final reply. */
+    assert(sentSid == 0x1AU);
+    assert(Kwp_Request(0x07U, request, sizeof(request)) == KWP_OK);
+    Kwp_Process();
+    assert(sentSid == 0x21U);
     (void)Kwp_DeInit();
 }
 
