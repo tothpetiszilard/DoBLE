@@ -43,7 +43,15 @@ class ReplayTests(unittest.TestCase):
         steering = load_exchanges(FIXTURES / "Steering.asc")[-1]
         self.assertEqual(len(steering.records), 2)
         self.assertEqual(steering.records[1][18], 0)
-        self.assertIn("Unrecognized submodule", exchange_report(steering)[1][0])
+        steering_report, steering_issues = exchange_report(steering)
+        self.assertFalse(steering_issues)
+        self.assertIn("Submodule 1: XXXXXXXXXXX / 0010 / E0221           002", steering_report)
+        self.assertIn("Coding: none; WSC / Importer / Equipment: none", steering_report)
+        mutated = bytearray(steering.messages[1])
+        mutated[23] = 1
+        mutated_steering = Exchange(steering.source, steering.ecu, steering.timestamp,
+                                    [steering.messages[0], bytes(mutated)])
+        self.assertIn("Unrecognized submodule", exchange_report(mutated_steering)[1][0])
         terminal_separator = Exchange(Path("unknown.asc"), 3, 0,
                                       [b"\x80" + esp.messages[3][1:], b"\x00\x01\x5a"])
         self.assertEqual(terminal_separator.records[-1], b"\x5a")
@@ -114,6 +122,11 @@ class ReplayTests(unittest.TestCase):
             self.assertEqual(main([str(FIXTURES / "Door.asc"), "--ecu", "22"]), 0)
             self.assertIn("1T0959701E", output.getvalue())
             self.assertNotIn("1T0959702D", output.getvalue())
+            output.seek(0)
+            output.truncate()
+            self.assertEqual(main([str(FIXTURES / "Steering.asc"), "--ecu", "2A"]), 0)
+            self.assertIn("E0221           002", output.getvalue())
+            self.assertIn("1 captured read(s); 0", output.getvalue())
             self.assertEqual(main([str(FIXTURES / "ESP.asc")]), 1)
             self.assertEqual(main([str(FIXTURES / "Door.asc"), "--ecu", "03"]), 2)
             self.assertIn("No matching", errors.getvalue())
@@ -138,7 +151,11 @@ class ReplayTests(unittest.TestCase):
             tester.capture.current(len(exchanges) - 1)
             tester.select_capture()
             self.assertEqual(tester.software_id.get(), "1K0953549BG")
-            self.assertIn("1 unrecognized", tester.submodule_status.get())
+            self.assertEqual(tester.submodule_status.get(), "1 submodule(s) reported.")
+            rows = tester.submodule_list.get_children()
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(tester.submodule_list.item(rows[0], "values"),
+                             ("XXXXXXXXXXX", "0010", "E0221           002", "", ""))
             self.assertIn("00 30 5A 9B 58", tester.raw_preview.get("1.0", "end"))
             tester.toggle_connection()
             self.assertIsNone(tester.bridge)

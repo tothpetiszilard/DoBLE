@@ -252,7 +252,7 @@ Observed fields (offsets use the same `0x9B`-relative convention as the table ab
 | Submodule 1 | `21` | `2K1955119C` | `0501` | `00 97 95` = `0038805` decimal | `Wischer 060308 021` |
 | Submodule 2 | `22` | `1K0955559AF` | `0204` | `02 30 80` = `0143488` decimal | `RLS     190308 046` |
 
-For these two submodule records, the marker low nibble agrees with the record position; it is **not a universal submodule index encoding** (see LWR below). Coding is a three-byte big-endian value displayed as seven decimal digits. The six packed WSC bytes at offsets `21..26` are `00 06 46 22 05 2C`, decoding to WSC `01324`, importer `785`, equipment `00200` using §3.6. Accept the observed BCM `21..2F` marker family and the ordinary short-coding marker `03`, but do not generalize their layout to other markers without evidence.
+For these two submodule records, the marker low nibble agrees with the record position; it is **not a universal submodule index encoding** (see LWR below). Coding is a three-byte big-endian value displayed as seven decimal digits. The six packed WSC bytes at offsets `21..26` are `00 06 46 22 05 2C`, decoding to WSC `01324`, importer `785`, equipment `00200` using §3.6. Accept the observed BCM `21..2F` marker family, the ordinary short-coding marker `03`, and the uncoded marker `00` (with zeroed coding bytes; see Steering wheel below), but do not generalize their layout to other markers without evidence.
 
 #### LWR/AFS parent and submodule identification (`1A 9B`, TP2 address `06`)
 
@@ -274,6 +274,26 @@ the BCM records. Number submodules by sequence position after the parent;
 neither marker `03` nor the repeated part/revision uniquely identifies the
 left/right modules. Preserve both records and their component descriptions.
 
+#### Steering wheel parent and uncoded submodule identification (`1A 9B`, TP2 address `2A`)
+
+Evidence: [Steering.asc](../../../App/fixtures/Steering.asc), timestamps `94.525379..94.854906`.
+The negotiated tester TX is `2FC`, ECU TX is `300` (workshop address `16` — Steering wheel).
+A single `1A 9B` produces two 48-byte `5A 9B` PDUs with TP2 length headers `80 30` and `00 30`,
+with no one-byte separators between them.
+
+| Record | Marker at offset `17` | Part number | Revision | Coding bytes at `18..20` | WSC bytes at `21..26` | Component at `27..end` |
+|---|---|---|---|---|---|---|
+| Parent | `03` | `1K0953549BG` | `0100` | `00 2E F6` = `0012022` decimal | `00 06 46 22 05 2C` (`01324 785 00200`) | `J0527           752` |
+| Submodule 1 | `00` | `XXXXXXXXXXX` | `0010` | `00 00 00` (no coding) | `00 00 00 00 00 00` (no WSC) | `E0221           002` |
+
+Both records flag the first revision digit (`B0`). Submodule 1 (multifunction
+steering wheel buttons `E0221`) uses placeholder part number `XXXXXXXXXXX` and
+coding marker `00` (uncoded). For marker `00`, require all three coding bytes
+at offsets `18..20` to be `00 00 00` and treat coding as absent rather than
+`0000000`; treat all-zero WSC bytes at offsets `21..26` as absent (if non-zero,
+decode using §3.6). Reject marker `00` records with non-zero bytes at `18..20`
+as unrecognized instead of guessing their meaning.
+
 **DoBLE implementation invariants:**
 - KW36 and ESP32 initialization performs TP2 connection and `10 89` only. Identification is requested by the PC; do not introduce a hidden setup-time `1A 9B` or firmware identification cache.
 - Forward each intermediate record using the existing response buffer, consuming it before receiving another complete PDU. Keep the diagnostic request pending until the final record or an explicit error/timeout.
@@ -289,9 +309,10 @@ left/right modules. Preserve both records and their component descriptions.
   visible in the footer.
 
 Regression evidence: [firmware replay tests](../../../Firmware/KW36/tests/kwp_response_pending_test.c) run against both KWP implementations, and [PC parser/bridge/UI tests](../../../App/test_bcm.py) use the supplied capture. Capture replay and builds were verified; live ECU behavior after these changes has not yet been verified.
-The PC replay tests also cover the supplied LWR capture through the BLE
-helper and GUI, unknown-record retention, and local raw-reply persistence.
-The LWR correction is PC-side; no additional firmware changes were required.
+The PC replay tests also cover the supplied LWR and Steering wheel (`2A`)
+captures through the BLE helper, replay CLI, and GUI, unknown-record retention,
+and local raw-reply persistence. Both the LWR and Steering wheel (`2A`)
+corrections are PC-side; no additional firmware changes were required.
 
 #### `1A 9C` Flash Status Response Layout (`5A 9C <payload>`)
 Offsets relative to full response (`response[0] == 0x5A`, `response[1] == 0x9C`):

@@ -168,12 +168,21 @@ class SubmoduleIdentification:
 def submodule_identification(payload, number):
     data = reply_data(payload, *IDENTIFICATION)
     software = vw_software_id(data)
-    if (software is None or len(data) < 27 or
-            not (data[16] == 3 or 0x21 <= data[16] <= 0x2F)):
+    if software is None or len(data) < 27:
+        raise ValueError("Unrecognized submodule identification record")
+    marker = data[16]
+    if marker == 0:
+        if data[17:20] != b"\x00\x00\x00":
+            raise ValueError("Unrecognized submodule identification record")
+        coding = ""
+        workshop = "" if data[20:26] == b"\x00\x00\x00\x00\x00\x00" else workshop_id(data[20:26])[5:]
+    elif marker == 3 or 0x21 <= marker <= 0x2F:
+        coding = f"{int.from_bytes(data[17:20], 'big'):07d}"
+        workshop = workshop_id(data[20:26])[5:]
+    else:
         raise ValueError("Unrecognized submodule identification record")
     return SubmoduleIdentification(
-        number, *software, ascii_id(data[26:]),
-        f"{int.from_bytes(data[17:20], 'big'):07d}", workshop_id(data[20:26])[5:], payload,
+        number, *software, ascii_id(data[26:]), coding, workshop, payload,
     )
 
 

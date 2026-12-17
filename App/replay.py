@@ -185,7 +185,10 @@ def exchange_report(exchange):
             else:
                 module = submodule_identification(record, number)
                 lines.append(f"  Submodule {number}: {module.part} / {module.revision} / {module.component}")
-                lines.append(f"    Coding: {module.coding}; WSC / Importer / Equipment: {module.workshop}")
+                lines.append(
+                    f"    Coding: {module.coding or 'none'}; "
+                    f"WSC / Importer / Equipment: {module.workshop or 'none'}"
+                )
         except ValueError as error:
             issues.append(f"{'Parent' if number == 0 else f'Submodule {number}'}: {error}")
     lines.extend(f"  ERROR: {issue}" for issue in issues)

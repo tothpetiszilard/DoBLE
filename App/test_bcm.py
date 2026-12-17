@@ -71,6 +71,26 @@ class BcmIdentificationTests(unittest.TestCase):
              (2, "1K0941329", "0002", "AFS-Lst.-Modul r", "0000050", "01324 785 00200")],
         )
 
+    def test_decodes_uncoded_steering_submodule_and_rejects_nonzero_coding_for_marker_zero(self):
+        steering_submodule = bytes.fromhex(
+            "5A 9B 58 58 58 58 58 58 58 58 58 58 58 20 B0 30 31 30"
+            " 00 00 00 00 00 00 00 00 00 00"
+            " 45 30 32 32 31 20 20 20 20 20 20 20 20 20 20 20 30 30 32 20"
+        )
+        module = submodule_identification(steering_submodule, 1)
+        self.assertEqual(
+            (module.number, module.part, module.revision, module.component, module.coding, module.workshop),
+            (1, "XXXXXXXXXXX", "0010", "E0221           002", "", ""),
+        )
+        with_wsc = bytearray(steering_submodule)
+        with_wsc[22:28] = bytes.fromhex("00 06 46 22 05 2C")
+        module_with_wsc = submodule_identification(bytes(with_wsc), 1)
+        self.assertEqual((module_with_wsc.coding, module_with_wsc.workshop), ("", "01324 785 00200"))
+        invalid_coding = bytearray(steering_submodule)
+        invalid_coding[21] = 1
+        with self.assertRaises(ValueError):
+            submodule_identification(bytes(invalid_coding), 1)
+
     def test_bridge_collects_fragmented_and_coalesced_records(self):
         records = [record[2:] for record in bcm_records()]
         stream = b"".join(ble_packet(status, record) for status, record in zip((7, 7, 0), records))
