@@ -174,9 +174,12 @@ Kwp_ReturnType Kwp_GetResponse(const uint8_t **dataPtr, uint16_t *lenPtr)
     {
         *dataPtr = respBuffer;
         *lenPtr = respLength;
+        retVal = (resultReady == 2U) ? KWP_MORE : KWP_OK;
         resultReady = 0U;
-        requestQueued = 0U;
-        retVal = KWP_OK;
+        if (retVal == KWP_OK)
+        {
+            requestQueued = 0U;
+        }
     }
     else if (requestFailed != 0U)
     {
@@ -350,9 +353,18 @@ void Kwp_Receive(uint8_t *dataPtr, uint16_t len)
 
     if (diagStage == KWP_REQUEST)
     {
+        const uint8_t identification = (uint8_t)((reqLength == 2U) &&
+            (expectedSid == KWP_SID_RECUID) && (reqBuffer[KWP_HEADER_LEN + 1U] == 0x9BU));
+
+        if ((identification != 0U) && (msgLen == 1U) && (dataPtr[2] == 0x5AU) &&
+            ((dataPtr[0] & 0x80U) != 0U))
+        {
+            kwpTimeout = 0U;
+            return;
+        }
         if (dataPtr[2] == (uint8_t)(KWP_SID_POSRESP + expectedSid))
         {
-            if ((expectedSid == KWP_SID_RECUID) &&
+            if ((expectedSid == KWP_SID_RECUID) && (reqLength >= 2U) &&
                 ((msgLen < 2U) || (dataPtr[3] != reqBuffer[KWP_HEADER_LEN + 1U])))
             {
                 return;
@@ -364,11 +376,23 @@ void Kwp_Receive(uint8_t *dataPtr, uint16_t len)
             return;
         }
 
+        if (resultReady != 0U)
+        {
+            commandStatus = KWP_ERROR;
+            return;
+        }
         for (uint16_t i = 0U; i < msgLen; i++)
         {
             respBuffer[i] = dataPtr[KWP_HEADER_LEN + i];
         }
         respLength = msgLen;
+        if ((identification != 0U) && (dataPtr[2] == 0x5AU) &&
+            ((dataPtr[0] & 0x80U) != 0U))
+        {
+            resultReady = 2U; /* Forward this record while waiting for the next one. */
+            kwpTimeout = 0U;
+            return;
+        }
         resultReady = 1U;
         diagStage = KWP_READY;
         commandStatus = KWP_IDLE;

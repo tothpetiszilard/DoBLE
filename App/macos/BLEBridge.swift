@@ -13,6 +13,8 @@ private final class BLEBridge: NSObject, CBCentralManagerDelegate, CBPeripheralD
     private var output = Data()
     private var ready = false
     private var pending: (ecu: UInt8, service: UInt8)?
+    private var identificationRequest = false
+    private var identificationRecords: [String] = []
     private var timeout: DispatchWorkItem?
 
     func run() {
@@ -73,6 +75,8 @@ private final class BLEBridge: NSObject, CBCentralManagerDelegate, CBPeripheralD
             fail("The BLE link is not ready for a new request.")
         }
         pending = (ecu, service)
+        identificationRequest = request == [0x1A, 0x9B]
+        identificationRecords.removeAll()
         output = Data([0x44, 0x42, 0x4C, 0x45, 3, 1, ecu, UInt8(request.count)] + request)
         armTimeout(35, "Timed out waiting for the diagnostic reply.")
         write(to: channel.outputStream)
@@ -113,27 +117,47 @@ private final class BLEBridge: NSObject, CBCentralManagerDelegate, CBPeripheralD
             ready = true
             emit("READY \(devices.first(where: { $0.peripheral == peripheral })?.name ?? "DoBLE tester")")
         }
-        guard !input.isEmpty else { return }
-        guard let pending else { fail("Unexpected data from the DoBLE tester.") }
-        guard input.count >= 10 else { return }
-        let header = Array(input.prefix(10))
-        let length = Int(header[9])
-        guard Array(header.prefix(4)) == Array(hello.prefix(4)), header[4] == 0x83, header[5] == 1,
-              header[7] == pending.ecu, header[8] == pending.service,
-              header[6] == 0 ? (1...254).contains(length) : length == 0 else {
-            fail("Invalid diagnostic reply from the DoBLE tester.")
+        while !input.isEmpty {
+            guard let pending else { fail("Unexpected data from the DoBLE tester.") }
+            guard input.count >= 10 else { return }
+            let header = Array(input.prefix(10))
+            let status = header[6]
+            let length = Int(header[9])
+            guard Array(header.prefix(4)) == Array(hello.prefix(4)), header[4] == 0x83, header[5] == 1,
+                  header[7] == pending.ecu, header[8] == pending.service,
+                  (status == 0 || status == 7) ? (1...254).contains(length) : length == 0,
+                  status != 7 || identificationRequest else {
+                fail("Invalid diagnostic reply from the DoBLE tester.")
+            }
+            guard input.count >= 10 + length else { return }
+            let payload = Array(input.dropFirst(10).prefix(length))
+            let hex = payload.map { String(format: "%02X", $0) }.joined()
+            input.removeFirst(10 + length)
+            if !identificationRecords.isEmpty || status == 7 {
+                guard payload.count >= 18, payload.prefix(2).elementsEqual([0x5A, 0x9B]) else {
+                    fail("Incomplete ECU identification sequence.")
+                }
+                identificationRecords.append(hex)
+                guard identificationRecords.count <= 64 else { fail("Too many ECU identification records.") }
+            }
+            if status == 7 { continue }
+            if !input.isEmpty { fail("Unexpected extra data from the DoBLE tester.") }
+            if !identificationRecords.isEmpty {
+                do {
+                    let data = try JSONSerialization.data(withJSONObject: identificationRecords)
+                    guard let json = String(data: data, encoding: .utf8) else {
+                        fail("Could not encode ECU identification records.")
+                    }
+                    emit("IDS " + json)
+                } catch {
+                    fail("Could not encode ECU identification records: \(error)")
+                }
+            } else {
+                emit(length == 0 ? "STATUS \(status)" : "OK " + hex)
+            }
+            timeout?.cancel()
+            self.pending = nil
         }
-        guard input.count >= 10 + length else { return }
-        let payload = input.dropFirst(10).prefix(length)
-        if length == 0 {
-            emit("STATUS \(header[6])")
-        } else {
-            emit("OK " + payload.map { String(format: "%02X", $0) }.joined())
-        }
-        input.removeFirst(10 + length)
-        if !input.isEmpty { fail("Unexpected extra data from the DoBLE tester.") }
-        timeout?.cancel()
-        self.pending = nil
     }
 
     func centralManagerDidUpdateState(_ central: CBCentralManager) {

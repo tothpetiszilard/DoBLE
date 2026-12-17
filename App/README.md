@@ -46,9 +46,24 @@ logging. **Stop CSV logging** or disconnecting closes the file.
 With live polling stopped, **Read ECU ID** also displays the software part
 number, revision, short coding and packed workshop identifiers (WSC, importer,
 equipment) when the reply matches the VW layout. The decoded revision handles
-the high-bit flag found on older 8P clusters; the raw ASCII view still marks
+the high-bit flag found on older 8P clusters and BCM modules; the raw ASCII view still marks
 that byte as nonprintable. **Read HW part number** uses a separate identification
 request. Unsupported ECU layouts and services may not return these fields.
+
+For ECUs with submodules, **Read ECU ID** also fills the **Submodules** tab.
+It shows each submodule's software part number, revision, component description,
+short coding, and WSC/importer/equipment; selecting a row exposes its raw reply.
+The parent remains in the ECU information table and controls LBL matching.
+Submodule numbers are record indices, not independently selectable TP2 addresses.
+The supplied BCM capture at TP2 address `20` identifies wiper `2K1955119C`
+(`0501`) and rain/light sensor `1K0955559AF` (`0204`).
+These fields are read-only; submodule coding writes are not supported.
+
+Multi-record reads require the updated KW36 or ESP32 firmware **and** PC BLE
+helper (on macOS, rebuild with `sh App/macos/build.sh`). Firmware only starts
+the diagnostic session, then forwards the PC-requested identification records
+without caching them. An interrupted or malformed sequence is reported as an
+error, not as a complete list. Older firmware only returns the parent record.
 
 Open the **Coding** tab after reading the ECU ID to decode the current short coding
 using the selected LBL's `Cxx` records. The tab shows the decoded values and
@@ -124,5 +139,11 @@ testers are found and accepts `SELECT <zero-based index>`, then reports
 address followed by the request bytes in space-separated hex. It supports
 identification (`1A 9B`, `1A 91`, plus `1A 9A` and `1A 9F` on `1F`), local-identifier reads (`21 xx`), DTC
 reading (`18 02 FF 00`), and bench-only clearing (`14 FF 00`, reply `54 FF 00`).
-Replies are `OK <hex KWP reply>` or `STATUS <decimal DoBLE status>`; a
+Replies are `OK <hex KWP reply>`, `IDS <JSON array of hex KWP replies>`
+(parent first, then submodules), or `STATUS <decimal DoBLE status>`; a
 transport or protocol error emits `ERR <message>` and exits.
+On the BLE wire, diagnostic response status `7` carries an intermediate
+`5A 9B` record, and status `0` carries the final record. Other status values
+remain terminal errors. The TP2 length high bit indicates continuation for
+`1A 9B`; one-byte `5A` separators are acknowledged but not forwarded.
+The helpers collect at most 64 records within the existing request timeout.

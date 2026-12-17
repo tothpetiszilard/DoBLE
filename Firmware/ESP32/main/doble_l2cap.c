@@ -39,6 +39,7 @@
 #define DIAG_PROTO_STATUS_ECU           (4U)
 #define DIAG_PROTO_STATUS_TIMEOUT       (5U)
 #define DIAG_PROTO_STATUS_STACK         (6U)
+#define DIAG_PROTO_STATUS_MORE          (7U)
 
 static const char *TAG = "doble_l2cap";
 
@@ -121,13 +122,13 @@ static void DobleL2cap_SendDiagnosticResult(struct ble_l2cap_chan *chan,
     outBuf[7] = ecuId;
     outBuf[8] = requestSid;
 
-    if ((status == DIAG_PROTO_STATUS_OK) && (data != NULL) &&
+    if (((status == DIAG_PROTO_STATUS_OK) || (status == DIAG_PROTO_STATUS_MORE)) && (data != NULL) &&
         (dataLength > 0U) && (dataLength <= DIAG_MAX_DATA_LEN))
     {
         length = dataLength;
         memcpy(&outBuf[DIAG_RESPONSE_HEADER_LEN], data, length);
     }
-    else if (status == DIAG_PROTO_STATUS_OK)
+    else if ((status == DIAG_PROTO_STATUS_OK) || (status == DIAG_PROTO_STATUS_MORE))
     {
         outBuf[6] = DIAG_PROTO_STATUS_ECU;
     }
@@ -159,7 +160,10 @@ static void DobleL2cap_DiagnosticCallback(uint8_t status,
     shouldSend = s_channelOpen && s_requestPending && (s_activeChan != NULL);
     chan = s_activeChan;
     requestSid = s_requestSid;
-    s_requestPending = false;
+    if (status != DIAG_STATUS_MORE)
+    {
+        s_requestPending = false;
+    }
     portEXIT_CRITICAL(&s_l2capMux);
 
     if (shouldSend)
@@ -169,6 +173,10 @@ static void DobleL2cap_DiagnosticCallback(uint8_t status,
         if (status == DIAG_STATUS_OK)
         {
             responseStatus = DIAG_PROTO_STATUS_OK;
+        }
+        else if (status == DIAG_STATUS_MORE)
+        {
+            responseStatus = DIAG_PROTO_STATUS_MORE;
         }
         else if (status == DIAG_STATUS_CAN)
         {

@@ -3,6 +3,7 @@ import json
 import os
 import socket
 import sys
+import time
 
 HELLO = bytes.fromhex("44 42 4c 45 01 01 00 01 00 00 01")
 PSM = 0x004F
@@ -67,16 +68,34 @@ class Bridge:
             self.channel.sendall(packet)
         except OSError as error:
             raise ChannelSendError(f"Could not send diagnostic request: {error}") from error
-        header = self.receive(10)
-        length = header[9]
-        if (header[:4] != HELLO[:4] or header[4] != 0x83 or header[5] != 1
-                or header[7] != ecu or header[8] != request[0]
-                or (not 1 <= length <= 254 if header[6] == 0 else length != 0)):
-            raise ValueError("Invalid diagnostic reply from the DoBLE tester.")
-        payload = self.receive(length)
-        if self.input:
-            raise ValueError("Unexpected extra data from the DoBLE tester.")
-        return "OK " + payload.hex().upper() if length else f"STATUS {header[6]}"
+        records = []
+        deadline = time.monotonic() + 35
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("Timed out receiving ECU identification records.")
+            self.channel.settimeout(remaining)
+            header = self.receive(10)
+            status, length = header[6], header[9]
+            if (header[:4] != HELLO[:4] or header[4] != 0x83 or header[5] != 1
+                    or header[7] != ecu or header[8] != request[0]
+                    or (not 1 <= length <= 254 if status in (0, 7) else length != 0)
+                    or (status == 7 and request != b"\x1a\x9b")):
+                raise ValueError("Invalid diagnostic reply from the DoBLE tester.")
+            payload = self.receive(length)
+            if records or status == 7:
+                if payload[:2] != b"\x5a\x9b" or len(payload) < 18:
+                    raise ValueError("Incomplete ECU identification sequence.")
+                records.append(payload.hex().upper())
+                if len(records) > 64:
+                    raise ValueError("Too many ECU identification records.")
+            if status == 7:
+                continue
+            if self.input:
+                raise ValueError("Unexpected extra data from the DoBLE tester.")
+            if records:
+                return "IDS " + json.dumps(records)
+            return "OK " + payload.hex().upper() if length else f"STATUS {status}"
 
     def close(self):
         self.channel.close()

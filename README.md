@@ -42,10 +42,12 @@ available; if the toolchain is not on `PATH`, the script looks under
 `/Applications/MCUXpressoIDE_25.6.136/ide/plugins` by default. Set
 `MCUXPRESSO_IDE_ROOT` to a different IDE `ide/plugins` directory if needed.
 
-## Test KWP response-pending handling
+## Test KWP response-pending and submodule handling
 
 Run the host regression test from the repository root. It uses a mock TP2.0
-transport; no KW36 or ECU is needed.
+transport and the supplied [BCM capture](App/fixtures/BCM.asc); no adapter or
+ECU is needed. It checks PC-only identification, streamed parent/submodule
+records, separators, and timeouts.
 
 ```sh
 mkdir -p build
@@ -53,4 +55,9 @@ cc -std=c99 -Wall -Wextra -Werror -I Firmware/KW36/source \
   Firmware/KW36/source/kwp.c Firmware/KW36/tests/kwp_response_pending_test.c \
   -o build/kwp_response_pending_test
 build/kwp_response_pending_test
+
+cc -std=c99 -Wall -Wextra -Werror -I Firmware/ESP32/main \
+  Firmware/ESP32/main/kwp.c Firmware/KW36/tests/kwp_response_pending_test.c \
+  -o build/esp32_kwp_response_pending_test
+build/esp32_kwp_response_pending_test
 ```

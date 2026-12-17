@@ -8,6 +8,7 @@
 #define KWP_OK      (0U)
 #define KWP_ERR     (1U)
 #define KWP_PENDING (2U)
+#define KWP_MORE    (3U)
 
 /* Max KWP message size (SID + parameters) carried by the 256-byte TP2.0 buffers */
 #define KWP_MAX_DATA_LEN (254U)
@@ -20,6 +21,7 @@ extern void Kwp_Process(void);
 extern void Kwp_Tick(void);
 
 extern Kwp_ReturnType Kwp_Request(uint8_t ecuId, const uint8_t *reqPtr, uint16_t reqLen);
+/* KWP_MORE returns an identification record without completing the request. */
 extern Kwp_ReturnType Kwp_GetResponse(const uint8_t **dataPtr, uint16_t *lenPtr);
 extern void Kwp_CancelRequest(void);
 

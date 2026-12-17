@@ -6,6 +6,7 @@ import subprocess
 import sys
 import threading
 import tkinter as tk
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
@@ -150,6 +151,28 @@ def vw_identity_details(data):
         return f"{identity}  (coding and WSC format not recognized)", ""
     coding = int.from_bytes(data[17:20], "big")
     return f"{identity}  {workshop_id(data[20:26])}", f"{coding:07d}"
+
+
+@dataclass(frozen=True)
+class SubmoduleIdentification:
+    number: int
+    part: str
+    revision: str
+    component: str
+    coding: str
+    workshop: str
+    raw: bytes
+
+
+def submodule_identification(payload):
+    data = reply_data(payload, *IDENTIFICATION)
+    software = vw_software_id(data)
+    if software is None or len(data) < 27 or not 0x21 <= data[16] <= 0x2F:
+        raise ValueError("Unrecognized submodule identification record")
+    return SubmoduleIdentification(
+        data[16] & 0x0F, *software, ascii_id(data[26:]),
+        f"{int.from_bytes(data[17:20], 'big'):07d}", workshop_id(data[20:26])[5:], payload,
+    )
 
 
 def hardware_part_number(data):
@@ -430,9 +453,40 @@ class Tester:
         measurements = ttk.Frame(self.tabs, padding=8)
         errors = ttk.Frame(self.tabs, padding=8)
         coding = ttk.Frame(self.tabs, padding=8)
+        submodules = ttk.Frame(self.tabs, padding=8)
         self.tabs.add(measurements, text="Measurement blocks")
         self.tabs.add(errors, text="Error codes")
         self.tabs.add(coding, text="Coding")
+        self.tabs.add(submodules, text="Submodules")
+
+        self.submodule_status = tk.StringVar(value="Submodules not read.")
+        ttk.Label(submodules, textvariable=self.submodule_status).pack(anchor="w", pady=(0, 6))
+        submodule_table = ttk.Frame(submodules)
+        submodule_table.pack(fill="both", expand=True)
+        self.submodule_list = ttk.Treeview(
+            submodule_table, columns=("part", "revision", "component", "coding", "wsc"),
+            show="tree headings", height=5,
+        )
+        self.submodule_list.heading("#0", text="Submodule")
+        self.submodule_list.column("#0", width=85, stretch=False)
+        for column, title, width in (
+            ("part", "Software", 120), ("revision", "Revision", 70),
+            ("component", "Component", 190), ("coding", "Short coding", 95),
+            ("wsc", "WSC / Importer / Equipment", 180),
+        ):
+            self.submodule_list.heading(column, text=title)
+            self.submodule_list.column(column, width=width, minwidth=60)
+        submodule_scroll = ttk.Scrollbar(submodule_table, orient="horizontal", command=self.submodule_list.xview)
+        submodule_vertical = ttk.Scrollbar(submodule_table, orient="vertical", command=self.submodule_list.yview)
+        self.submodule_list.configure(xscrollcommand=submodule_scroll.set, yscrollcommand=submodule_vertical.set)
+        submodule_scroll.pack(side="bottom", fill="x")
+        submodule_vertical.pack(side="right", fill="y")
+        self.submodule_list.pack(fill="both", expand=True)
+        self.submodule_raw = tk.StringVar()
+        ttk.Label(submodules, text="Selected record (hex):").pack(anchor="w", pady=(6, 0))
+        ttk.Entry(submodules, textvariable=self.submodule_raw, state="readonly").pack(fill="x")
+        self.submodule_records = {}
+        self.submodule_list.bind("<<TreeviewSelect>>", self.select_submodule)
 
         diagnostics = ttk.Frame(errors)
         diagnostics.pack(fill="x")
@@ -546,8 +600,25 @@ class Tester:
         self.workshop.set("")
         self.id_note.set("")
         self.hardware_id.set("")
+        self.show_submodules([], "Submodules not read.")
         self.set_coding("")
         self.clear_dtc_results()
+
+    def show_submodules(self, records, message=None):
+        self.submodule_list.delete(*self.submodule_list.get_children())
+        self.submodule_records.clear()
+        self.submodule_raw.set("")
+        for record in records:
+            row = self.submodule_list.insert("", "end", text=str(record.number), values=(
+                record.part, record.revision, record.component, record.coding, record.workshop,
+            ))
+            self.submodule_records[row] = record
+        self.submodule_status.set(message or f"{len(records)} submodule(s) reported.")
+
+    def select_submodule(self, _event=None):
+        selected = self.submodule_list.selection()
+        record = self.submodule_records.get(selected[0]) if selected else None
+        self.submodule_raw.set(record.raw.hex(" ").upper() if record else "")
 
     def set_coding(self, coding):
         self.coding = coding
@@ -818,6 +889,7 @@ class Tester:
 
     def read_id(self):
         if self.send(*IDENTIFICATION):
+            self.show_submodules([], "Reading submodules...")
             self.gateway_revision = None
             self.gateway_coding_error = ""
             self.identity.set("Reading...")
@@ -959,7 +1031,7 @@ class Tester:
                 self.status.set(message)
             elif kind in ("ERR", "CLOSED"):
                 self.disconnect(value)
-            elif kind in ("OK", "STATUS") and self.pending:
+            elif kind in ("OK", "IDS", "STATUS") and self.pending:
                 self.finish_read(kind, value)
             else:
                 self.disconnect(f"Unexpected BLE helper output: {line}")
@@ -975,7 +1047,21 @@ class Tester:
         try:
             if kind == "STATUS":
                 raise ValueError(STATUSES.get(int(value), f"DoBLE status {value}"))
-            payload = bytes.fromhex(value)
+            submodules = []
+            if kind == "IDS":
+                records = json.loads(value)
+                if (request != IDENTIFICATION or not isinstance(records, list) or not 2 <= len(records) <= 64
+                        or any(not isinstance(record, str) for record in records)):
+                    raise ValueError("Invalid ECU identification sequence")
+                payloads = [bytes.fromhex(record) for record in records]
+                for record in payloads:
+                    if len(record) < 18 or len(record) > 254:
+                        raise ValueError("Invalid ECU identification record length")
+                    reply_data(record, *IDENTIFICATION)
+                payload = payloads[0]
+                submodules = [submodule_identification(record) for record in payloads[1:]]
+            else:
+                payload = bytes.fromhex(value)
             if request == CLEAR_DTCS:
                 if positive_data(payload, service) != bytes(request[1:]):
                     raise ValueError("Unexpected clear acknowledgment")
@@ -1010,7 +1096,9 @@ class Tester:
                 summary, coding = vw_identity_details(data)
                 self.id_details.set(summary)
                 self.set_coding(coding)
-                self.status.set("ECU ID received.")
+                self.show_submodules(submodules)
+                self.status.set("ECU ID received." + (
+                    f" {len(submodules)} submodule(s); see Submodules tab." if submodules else ""))
                 software = vw_software_id(data)
                 part = software[0] if software else None
                 if software:
@@ -1045,6 +1133,7 @@ class Tester:
                 self.status.set(f"Block {parameter:03d} updated.")
         except ValueError as error:
             if request == IDENTIFICATION:
+                self.show_submodules([], f"Submodule read failed: {error}")
                 self.identity.set("Read failed")
                 self.id_details.set("")
                 self.set_coding("")

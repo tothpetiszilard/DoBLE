@@ -42,6 +42,7 @@
 #define mDiagnosticStatusEcu_c        (4U)
 #define mDiagnosticStatusTimeout_c    (5U)
 #define mDiagnosticStatusStack_c      (6U)
+#define mDiagnosticStatusMore_c       (7U)
 #define mKwpRequestType_c             (0x03U)
 #define mKwpResponseType_c            (0x83U)
 #define mKwpVersion_c                 (1U)
@@ -89,12 +90,13 @@ static void L2capEcho_SendDiagnosticResult(deviceId_t deviceId,
     pBuffer[7] = ecuId;
     pBuffer[8] = requestId;
 
-    if ((status == 0U) && (data != NULL) && (dataLength > 0U) && (dataLength <= DIAG_MAX_DATA_LEN))
+    if (((status == 0U) || (status == mDiagnosticStatusMore_c)) &&
+        (data != NULL) && (dataLength > 0U) && (dataLength <= DIAG_MAX_DATA_LEN))
     {
         length = dataLength;
         (void)memcpy(&pBuffer[mDiagnosticResponseHeaderLength_c], data, length);
     }
-    else if (status == 0U)
+    else if ((status == 0U) || (status == mDiagnosticStatusMore_c))
     {
         pBuffer[6] = mDiagnosticStatusEcu_c;
     }
@@ -133,7 +135,10 @@ static void L2capEcho_DiagnosticCallback(uint8_t status,
     deviceId = sDiagnosticDeviceId;
     channelId = sDiagnosticChannelId;
     requestId = sDiagnosticRequestId;
-    sDiagnosticRequestPending = false;
+    if (status != DIAG_STATUS_MORE)
+    {
+        sDiagnosticRequestPending = false;
+    }
     taskEXIT_CRITICAL();
 
     if (shouldSend)
@@ -143,6 +148,10 @@ static void L2capEcho_DiagnosticCallback(uint8_t status,
         if (status == DIAG_STATUS_OK)
         {
             responseStatus = 0U;
+        }
+        else if (status == DIAG_STATUS_MORE)
+        {
+            responseStatus = mDiagnosticStatusMore_c;
         }
         else if (status == DIAG_STATUS_CAN)
         {

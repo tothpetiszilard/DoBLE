@@ -14,10 +14,12 @@
 #define DIAG_STATUS_CAN         (2U)
 #define DIAG_STATUS_ECU         (3U)
 #define DIAG_STATUS_TIMEOUT     (4U)
+#define DIAG_STATUS_MORE        (5U)
 
 #define DIAG_MAX_DATA_LEN       (254U)
 
 typedef uint8_t Diag_ReturnType;
+/* DIAG_STATUS_MORE delivers an intermediate identification record; a final callback follows. */
 /* status, ecuId, complete KWP response (SID first, may be a 0x7F negative response), length */
 typedef void (Diag_CallbackType)(uint8_t, uint8_t, const uint8_t *, uint16_t);
 

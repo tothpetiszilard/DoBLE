@@ -87,7 +87,7 @@ Every data or ACK frame starts with a 1-byte PCI header: `(opcode << 4) | seq`, 
 **KWP2000 Payload Framing inside TP2.0:**
 1. Prepend a **2-byte big-endian length** of the KWP2000 PDU (`uint16_be(len(kwp_pdu)) + kwp_pdu`).
 2. Split into chunks of up to **7 bytes** per CAN frame (so the first frame holds the 2-byte length + up to 5 KWP bytes; subsequent frames hold up to 7 KWP bytes).
-3. **Bit-15 length quirk (RX):** Some ECUs (airbags, steering wheel modules, engine pending replies) set **bit 15** (`0x8000`) in the 2-byte length header. Always mask with `& 0x7FFF` when decoding `expected_length`.
+3. **Bit-15 length flag (RX):** Some ECUs (airbags, steering wheel modules, engine pending replies) set **bit 15** (`0x8000`) in the 2-byte length header. Always mask with `& 0x7FFF` when decoding `expected_length`, but preserve the flag for application-layer interpretation: the BCM `1A 9B` sequence below uses it to indicate that more identification records follow. Do not treat it as universally ignorable or apply this continuation meaning to unrelated services.
 4. **Duplicate final/block frame handling (RX):** If a received `0x0_`/`0x1_` frame has `seq == (rx_seq - 1) & 0x0F` and matches the last ACKed frame, re-send its ACK (`0xB_`) without re-delivering the message.
 5. **Legacy ACK quirk:** Some bootloaders (e.g. PQ EPS during flash erase) treat `0x9n` simply as "extend ACK wait" and close the channel if frames are replayed; avoid unsolicited replays on silence.
 
@@ -222,6 +222,45 @@ Offsets below are relative to the start of the response body **starting at `0x9B
 | `18..20` | 3 | Software Coding | 24-bit big-endian integer (displayed 7-digit decimal on EDC16) |
 | `21..26` | 6 | Workshop Code (WSC) | 48-bit packed big-endian (WSC / Importer / Equipment — see §3.6) |
 | `27..end` | var | System Description | ASCII (e.g. `"R4 2,0L EDC G000SG"`) |
+
+**Flagged revision digits:** Older 8P clusters and the BCM/submodules in the capture below set the high bit on the first revision digit (`B0..B9`). Normalize just that digit with `& 0x7F` before validating the four ASCII digits. For example, `B2 32 30 32` is revision `2202`, and `B0 35 30 31` is `0501`. Preserve the original bytes in raw output.
+
+#### BCM parent and submodule identification (`1A 9B`, TP2 address `20`)
+
+Evidence: [BCM.asc](../../../App/fixtures/BCM.asc), especially timestamps `7.399564..8.943959`, contains one request followed by **three separate identification PDUs on the same TP2 channel**. The negotiated tester TX is `339`, ECU TX is `300`. Each PDU completes its own TP2 segmentation/ACK exchange; that completion is not necessarily the end of the KWP request.
+
+Reassembled messages, including the two-byte TP2 length header:
+
+```text
+80 30 5A 9B <parent identification: 46 bytes>
+80 01 5A
+80 30 5A 9B <wiper identification: 46 bytes>
+80 01 5A
+00 30 5A 9B <rain/light sensor identification: 46 bytes>
+```
+
+- In this sequence, length bit 15 means **another identification record follows**; the final sensor record clears it. The masked KWP length is `0x0030` (48 bytes, including `5A 9B`).
+- `80 01 5A` is a separator, **not a complete ECU ID and not an error**. ACK it, keep waiting, and refresh the inter-record timeout. Continue handling TP2 `A3` keepalives and modulo-16 sequence wrap between records.
+- Consume the whole sequence before sending another diagnostic request. Keep a bounded overall deadline; a missing final record must not become a success-shaped partial list.
+- Keep the first record as the parent identity/LBL lookup key. Display subsequent records separately rather than overwriting the parent. Their record numbers are not independently addressable TP2 ECU IDs.
+
+Observed fields (offsets use the same `0x9B`-relative convention as the table above):
+
+| Record | Marker at offset `17` | Part number | Revision | Coding bytes at `18..20` | Component at `27..end` |
+|---|---|---|---|---|---|
+| Parent | `10` | `3C0937049AJ` | `2202` | `00 00 00` (do not infer short coding for marker `10`) | `Bordnetz-SG     H54` |
+| Submodule 1 | `21` | `2K1955119C` | `0501` | `00 97 95` = `0038805` decimal | `Wischer 060308 021` |
+| Submodule 2 | `22` | `1K0955559AF` | `0204` | `02 30 80` = `0143488` decimal | `RLS     190308 046` |
+
+For these two submodule records, the marker low nibble identifies the record index; coding is a three-byte big-endian value displayed as seven decimal digits. The six packed WSC bytes at offsets `21..26` are `00 06 46 22 05 2C`, decoding to WSC `01324`, importer `785`, equipment `00200` using §3.6. Do not require the ordinary short-coding marker `03` for these observed submodule layouts, or generalize their layout to unknown markers without evidence.
+
+**DoBLE implementation invariants:**
+- KW36 and ESP32 initialization performs TP2 connection and `10 89` only. Identification is requested by the PC; do not introduce a hidden setup-time `1A 9B` or firmware identification cache.
+- Forward each intermediate record using the existing response buffer, consuming it before receiving another complete PDU. Keep the diagnostic request pending until the final record or an explicit error/timeout.
+- The private DoBLE BLE response status `7` carries an intermediate `5A 9B` record; status `0` carries the final record. This status is **not a KWP NRC or TP2 opcode**. The PC helpers emit `IDS <JSON array of hex PDUs>` with parent first; ordinary single replies remain `OK <hex PDU>`.
+- Parent-only older firmware cannot supply submodules; updated firmware and a matching PC helper are both required.
+
+Regression evidence: [firmware replay tests](../../../Firmware/KW36/tests/kwp_response_pending_test.c) run against both KWP implementations, and [PC parser/bridge/UI tests](../../../App/test_bcm.py) use the supplied capture. Capture replay and builds were verified; live ECU behavior after these changes has not yet been verified.
 
 #### `1A 9C` Flash Status Response Layout (`5A 9C <payload>`)
 Offsets relative to full response (`response[0] == 0x5A`, `response[1] == 0x9C`):

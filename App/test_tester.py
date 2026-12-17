@@ -393,7 +393,7 @@ class DemoGUI(unittest.TestCase):
         tester = Tester(root, demo=True, bench=True)
         self.addCleanup(tester.exit)
         self.assertEqual([tester.tabs.tab(tab, "text") for tab in tester.tabs.tabs()],
-                         ["Measurement blocks", "Error codes", "Coding"])
+                         ["Measurement blocks", "Error codes", "Coding", "Submodules"])
         tester.toggle_connection()
         tester.read_events()
         tester.send(*READ_DTCS)

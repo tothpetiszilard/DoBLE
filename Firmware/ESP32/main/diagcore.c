@@ -253,6 +253,7 @@ static void Diag_DrainCanRx(void)
             DIAG_DBG_RECORD_RX(frame.identifier, frame.length, frame.data);
             VwTp_Receive((uint16_t)frame.identifier, frame.length, frame.data);
             VwTp_Process();
+            Diag_AdvanceRequest();
         }
     }
 }
@@ -302,6 +303,10 @@ static void Diag_AdvanceRequest(void)
         if (result == KWP_OK)
         {
             Diag_Complete(DIAG_STATUS_OK, respPtr, respLen);
+        }
+        else if (result == KWP_MORE)
+        {
+            Diag_Complete(DIAG_STATUS_MORE, respPtr, respLen);
         }
         else if (result == KWP_ERR)
         {
@@ -383,8 +388,11 @@ static void Diag_Complete(uint8_t status, const uint8_t *dataPtr, uint16_t dataL
     portENTER_CRITICAL(&diagMux);
     cb = callback;
     ecuId = actualEcuId;
-    state = DIAG_IDLE;
-    requestTicks = 0U;
+    if (status != DIAG_STATUS_MORE)
+    {
+        state = DIAG_IDLE;
+        requestTicks = 0U;
+    }
     portEXIT_CRITICAL(&diagMux);
 
     if (NULL != cb)
