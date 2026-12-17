@@ -24,6 +24,7 @@ CLEAR_DTCS = (0x14, 0xFF, 0x00)
 CSV_HEADER = ["timestamp_utc", "ecu_hex", "did", "field_1", "field_2", "field_3", "field_4", "payload_hex"]
 APP_DIR = Path(__file__).resolve().parent
 LABEL_DIRS = (APP_DIR.parent, APP_DIR.parent / "LBL", APP_DIR / "profiles")
+UNKNOWN_REPLY_LOG = Path.home() / ".doble" / "unknown-replies.jsonl"
 ECUS = {
     "01 - Engine": (0x01, (1, 7, 29, 62, 67, 74)),
     "07 - Instrument cluster": (0x07, (1, 3, 26)),
@@ -164,13 +165,14 @@ class SubmoduleIdentification:
     raw: bytes
 
 
-def submodule_identification(payload):
+def submodule_identification(payload, number):
     data = reply_data(payload, *IDENTIFICATION)
     software = vw_software_id(data)
-    if software is None or len(data) < 27 or not 0x21 <= data[16] <= 0x2F:
+    if (software is None or len(data) < 27 or
+            not (data[16] == 3 or 0x21 <= data[16] <= 0x2F)):
         raise ValueError("Unrecognized submodule identification record")
     return SubmoduleIdentification(
-        data[16] & 0x0F, *software, ascii_id(data[26:]),
+        number, *software, ascii_id(data[26:]),
         f"{int.from_bytes(data[17:20], 'big'):07d}", workshop_id(data[20:26])[5:], payload,
     )
 
@@ -396,6 +398,8 @@ class Tester:
         self.poll_timer = None
         self.log_file = None
         self.log_status = tk.StringVar()
+        self.capture_status = tk.StringVar()
+        self.captured_replies = set()
         self.last_ecu = None
         self.payloads = {}
         self.labels = {}
@@ -572,6 +576,7 @@ class Tester:
         self.log_button.pack(side="left", padx=8)
         ttk.Label(measurements, textvariable=self.log_status, wraplength=680).pack(anchor="w")
         ttk.Label(frame, textvariable=self.status, wraplength=680).pack(anchor="w")
+        ttk.Label(frame, textvariable=self.capture_status, wraplength=680).pack(anchor="w")
         self.reset_blocks()
         self.ecu.trace_add("write", self.ecu_changed)
         self.update_controls()
@@ -619,6 +624,32 @@ class Tester:
         selected = self.submodule_list.selection()
         record = self.submodule_records.get(selected[0]) if selected else None
         self.submodule_raw.set(record.raw.hex(" ").upper() if record else "")
+
+    def capture_unknown_reply(self, request, kind, value, reason):
+        if self.demo:
+            return
+        key = (self.last_ecu, request, kind, value, reason)
+        if key in self.captured_replies:
+            self.capture_status.set(f"Unknown reply already saved: {UNKNOWN_REPLY_LOG}")
+            return
+        record = {
+            "timestamp_utc": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+            "ecu_hex": f"{self.last_ecu:02X}" if self.last_ecu is not None else None,
+            "ecu_selection": self.ecu.get(),
+            "request_hex": bytes(request).hex(" ").upper(),
+            "response_kind": kind,
+            "response": value,
+            "reason": reason,
+        }
+        try:
+            UNKNOWN_REPLY_LOG.parent.mkdir(parents=True, exist_ok=True)
+            with UNKNOWN_REPLY_LOG.open("a", encoding="utf-8") as file:
+                file.write(json.dumps(record) + "\n")
+        except OSError as error:
+            self.capture_status.set(f"Could not save unknown reply to {UNKNOWN_REPLY_LOG}: {error}")
+        else:
+            self.captured_replies.add(key)
+            self.capture_status.set(f"Unknown reply saved: {UNKNOWN_REPLY_LOG}")
 
     def set_coding(self, coding):
         self.coding = coding
@@ -1044,10 +1075,12 @@ class Tester:
         self.pending = None
         verifying = self.verifying_clear
         self.verifying_clear = False
+        payload = None
         try:
             if kind == "STATUS":
                 raise ValueError(STATUSES.get(int(value), f"DoBLE status {value}"))
             submodules = []
+            unknown_submodules = []
             if kind == "IDS":
                 records = json.loads(value)
                 if (request != IDENTIFICATION or not isinstance(records, list) or not 2 <= len(records) <= 64
@@ -1059,7 +1092,16 @@ class Tester:
                         raise ValueError("Invalid ECU identification record length")
                     reply_data(record, *IDENTIFICATION)
                 payload = payloads[0]
-                submodules = [submodule_identification(record) for record in payloads[1:]]
+                for number, record in enumerate(payloads[1:], 1):
+                    try:
+                        submodules.append(submodule_identification(record, number))
+                    except ValueError as error:
+                        unknown_submodules.append(f"Submodule {number}: {error}")
+                        software = vw_software_id(record[2:])
+                        submodules.append(SubmoduleIdentification(
+                            number, software[0] if software else "Unrecognized",
+                            software[1] if software else "", "Unrecognized layout", "", "", record,
+                        ))
             else:
                 payload = bytes.fromhex(value)
             if request == CLEAR_DTCS:
@@ -1095,10 +1137,17 @@ class Tester:
                 self.identity.set(ascii_id(data))
                 summary, coding = vw_identity_details(data)
                 self.id_details.set(summary)
+                self.id_note.set("")
                 self.set_coding(coding)
-                self.show_submodules(submodules)
-                self.status.set("ECU ID received." + (
-                    f" {len(submodules)} submodule(s); see Submodules tab." if submodules else ""))
+                warning = (f"{len(submodules)} submodule(s) reported; "
+                           f"{len(unknown_submodules)} unrecognized (raw data retained)."
+                           if unknown_submodules else None)
+                self.show_submodules(submodules, warning)
+                if unknown_submodules:
+                    self.status.set("ECU ID received with unrecognized submodule data; see Submodules tab.")
+                else:
+                    self.status.set("ECU ID received." + (
+                        f" {len(submodules)} submodule(s); see Submodules tab." if submodules else ""))
                 software = vw_software_id(data)
                 part = software[0] if software else None
                 if software:
@@ -1110,6 +1159,12 @@ class Tester:
                         self.id_note.set("Coding and WSC format not recognized.")
                 else:
                     self.id_note.set("Part number, coding and WSC format not recognized; see ASCII ID.")
+                known_gateway = self.last_ecu == 0x1F and part == "1K0907530P" and data[16:17] == b"\x10"
+                reasons = list(unknown_submodules)
+                if self.id_note.get() and not known_gateway:
+                    reasons.append(self.id_note.get())
+                if reasons:
+                    self.capture_unknown_reply(request, kind, value, "; ".join(reasons))
                 changed = self.label_part is not None and self.label_part != part
                 if changed:
                     self.payloads.clear()
@@ -1117,7 +1172,7 @@ class Tester:
                 if part is None and self.label_path is None:
                     self.label_status.set("ECU ID has no recognized part number. Use Load LBL...")
                 self.populate_blocks(clear_results=changed)
-                if self.last_ecu == 0x1F and part == "1K0907530P" and data[16:17] == b"\x10":
+                if known_gateway:
                     self.gateway_revision = software[1]
                     self.id_details.set(f"SW: {part}  Rev: {self.gateway_revision}")
                     self.id_note.set("Reading gateway coding and WSC...")
@@ -1132,6 +1187,10 @@ class Tester:
                 self.set_block_values(str(parameter), "OK")
                 self.status.set(f"Block {parameter:03d} updated.")
         except ValueError as error:
+            if kind in ("OK", "IDS") and not (
+                payload is not None and len(payload) == 3 and payload[:2] == bytes((0x7F, service))
+            ):
+                self.capture_unknown_reply(request, kind, value, str(error))
             if request == IDENTIFICATION:
                 self.show_submodules([], f"Submodule read failed: {error}")
                 self.identity.set("Read failed")

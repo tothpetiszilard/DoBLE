@@ -57,7 +57,24 @@ The parent remains in the ECU information table and controls LBL matching.
 Submodule numbers are record indices, not independently selectable TP2 addresses.
 The supplied BCM capture at TP2 address `20` identifies wiper `2K1955119C`
 (`0501`) and rain/light sensor `1K0955559AF` (`0204`).
+The LWR capture at TP2 address `06` identifies parent `5M0907357A` (`0001`)
+and left/right AFS modules `1K0941329` (`0002`). These modules use the normal
+`03` short-coding marker rather than the BCM's `21`/`22` markers; sequence
+position distinguishes them even though their part numbers are identical.
 These fields are read-only; submodule coding writes are not supported.
+
+Unrecognized submodule layouts remain visible as **Unrecognized layout**, with
+their raw reply selectable; they do not erase the parent or other submodules.
+For live connections, unrecognized identification layouts and reply-parsing
+failures are automatically appended to `~/.doble/unknown-replies.jsonl`
+(`~` is your home directory). Each JSON line contains the UTC timestamp,
+selected ECU name and TP2 address, request bytes, reason, helper response kind,
+and its exact response text, including the complete parent/submodule sequence
+received by the app. No CAN capture or additional diagnostic request is needed.
+The footer shows the save path or an explicit file-write error. Identical
+failures are saved once per app session; distinct replies and later sessions
+append to the same file. Normal ECU negative responses and demo data are not
+logged. These files stay local; inspect their diagnostic contents before sharing.
 
 Multi-record reads require the updated KW36 or ESP32 firmware **and** PC BLE
 helper (on macOS, rebuild with `sh App/macos/build.sh`). Firmware only starts
@@ -131,6 +148,47 @@ Demo mode works on any supported platform without Bluetooth:
 python3 App/tester.py --demo
 python3 -m unittest discover -s App
 ```
+
+### Replay ASC identification captures
+
+Replay one or more Vector ASC files without Bluetooth, CAN hardware, firmware
+builds, or additional packages (Python 3.10+ with the app's Tkinter module):
+
+```sh
+python3 App/replay.py App/fixtures/ESP.asc App/fixtures/Door.asc App/fixtures/Steering.asc
+python3 App/replay.py App/fixtures/Door.asc --ecu 22
+python3 App/replay.py App/fixtures/Steering.asc --gui
+```
+
+Paths outside the repository work too, for example `~/Downloads/ESP.asc`.
+The script discovers negotiated TP2 CAN IDs and all captured `1A 9B` reads,
+including multiple ECUs per file. The CLI prints raw replies (including TP2
+length/continuation flags and response-pending PDUs), decoded IDs, coding/WSC
+where recognized, submodules, and explicit errors. `--ecu` filters by
+hexadecimal **TP2 address**, not workshop address.
+
+`--gui` also opens the actual PC tester with a capture/session selector and
+raw-response preview. Selecting a read immediately displays it; **Read ECU ID**
+repeats it. Live connection, polling, hardware-ID reads, DTC reads, and CSV
+logging are disabled. No BLE helper is started, no diagnostic requests are
+transmitted, and replay data is not added to the live unknown-reply log.
+
+This is an offline **PC decoder replay**, not firmware/transport emulation:
+original delays, ACK timing and setup retries are not replayed. It accepts
+hexadecimal Vector CANFD rows carrying classic CAN data and classic CAN `d`
+rows. A negotiated channel must be present before each read. Pending replies,
+separators and exact repeated frames are handled, but unknown continuation
+formats are preserved and flagged, not joined or decoded speculatively.
+Incomplete sequences cannot be reported as a successful partial read.
+Only identification exchanges are replayed; uncaptured follow-up requests
+are explicitly unavailable.
+
+Exit codes are **0** for fully decoded reads, **1** for unrecognized layouts
+or incomplete reads, and **2** for input/GUI errors or no matching reads.
+The three supplied files contain 12 reads; current decoders flag six,
+including the ESP's `5A 54` continuation and steering-wheel marker `00`.
+These reports intentionally expose existing decoder limitations rather
+than changing the live parser as part of this script.
 
 The platform helpers own the BLE handshake, L2CAP framing, and timeouts. Their
 line-oriented standard I/O interface reports `DEVICES <JSON list>` when multiple

@@ -252,15 +252,46 @@ Observed fields (offsets use the same `0x9B`-relative convention as the table ab
 | Submodule 1 | `21` | `2K1955119C` | `0501` | `00 97 95` = `0038805` decimal | `Wischer 060308 021` |
 | Submodule 2 | `22` | `1K0955559AF` | `0204` | `02 30 80` = `0143488` decimal | `RLS     190308 046` |
 
-For these two submodule records, the marker low nibble identifies the record index; coding is a three-byte big-endian value displayed as seven decimal digits. The six packed WSC bytes at offsets `21..26` are `00 06 46 22 05 2C`, decoding to WSC `01324`, importer `785`, equipment `00200` using §3.6. Do not require the ordinary short-coding marker `03` for these observed submodule layouts, or generalize their layout to unknown markers without evidence.
+For these two submodule records, the marker low nibble agrees with the record position; it is **not a universal submodule index encoding** (see LWR below). Coding is a three-byte big-endian value displayed as seven decimal digits. The six packed WSC bytes at offsets `21..26` are `00 06 46 22 05 2C`, decoding to WSC `01324`, importer `785`, equipment `00200` using §3.6. Accept the observed BCM `21..2F` marker family and the ordinary short-coding marker `03`, but do not generalize their layout to other markers without evidence.
+
+#### LWR/AFS parent and submodule identification (`1A 9B`, TP2 address `06`)
+
+Evidence: [LWR.asc](../../../App/fixtures/LWR.asc), timestamps `16.023503..16.512510`.
+The negotiated tester TX is `784`, ECU TX is `300`. A single `1A 9B` produces
+three 48-byte `5A 9B` PDUs with TP2 length headers `80 30`, `80 30`, `00 30`.
+**There are no one-byte separators** between these records; separators must
+not be required for streaming.
+
+| Record | Marker at offset `17` | Part number | Revision | Coding bytes at `18..20` | Component at `27..end` |
+|---|---|---|---|---|---|
+| Parent | `03` | `5M0907357A` | `0001` | `32 40 04` = `3293188` decimal | `AFS-Steuergeraet` |
+| Submodule 1 | `03` | `1K0941329` | `0002` | `00 00 32` = `0000050` decimal | `AFS-Lst.-Modul l` |
+| Submodule 2 | `03` | `1K0941329` | `0002` | `00 00 32` = `0000050` decimal | `AFS-Lst.-Modul r` |
+
+All three records use the ordinary short-coding layout and flag the first
+revision digit (`B0`). Their packed WSC is the same `00 06 46 22 05 2C` as
+the BCM records. Number submodules by sequence position after the parent;
+neither marker `03` nor the repeated part/revision uniquely identifies the
+left/right modules. Preserve both records and their component descriptions.
 
 **DoBLE implementation invariants:**
 - KW36 and ESP32 initialization performs TP2 connection and `10 89` only. Identification is requested by the PC; do not introduce a hidden setup-time `1A 9B` or firmware identification cache.
 - Forward each intermediate record using the existing response buffer, consuming it before receiving another complete PDU. Keep the diagnostic request pending until the final record or an explicit error/timeout.
 - The private DoBLE BLE response status `7` carries an intermediate `5A 9B` record; status `0` carries the final record. This status is **not a KWP NRC or TP2 opcode**. The PC helpers emit `IDS <JSON array of hex PDUs>` with parent first; ordinary single replies remain `OK <hex PDU>`.
 - Parent-only older firmware cannot supply submodules; updated firmware and a matching PC helper are both required.
+- Unknown submodule layouts must not erase a valid parent or sibling record.
+  Keep the raw record inspectable and flag it as unrecognized instead of
+  guessing coding/WSC offsets. The PC app saves unrecognized live
+  identification layouts and reply-parser failures to
+  `~/.doble/unknown-replies.jsonl`, preserving the exact helper response
+  (including the full received sequence), request, ECU, UTC time and reason.
+  Normal negative replies and demo data are excluded; save failures are
+  visible in the footer.
 
 Regression evidence: [firmware replay tests](../../../Firmware/KW36/tests/kwp_response_pending_test.c) run against both KWP implementations, and [PC parser/bridge/UI tests](../../../App/test_bcm.py) use the supplied capture. Capture replay and builds were verified; live ECU behavior after these changes has not yet been verified.
+The PC replay tests also cover the supplied LWR capture through the BLE
+helper and GUI, unknown-record retention, and local raw-reply persistence.
+The LWR correction is PC-side; no additional firmware changes were required.
 
 #### `1A 9C` Flash Status Response Layout (`5A 9C <payload>`)
 Offsets relative to full response (`response[0] == 0x5A`, `response[1] == 0x9C`):
