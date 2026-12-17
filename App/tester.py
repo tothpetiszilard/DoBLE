@@ -238,10 +238,60 @@ def hardware_part_number(data):
 
 
 def dtc_records(data):
-    if not data or len(data) != 1 + 3 * data[0]:
+    if not data:
         raise ValueError("Unexpected or incomplete DTC list")
-    return [(int.from_bytes(data[i:i + 2], "big"), data[i + 2])
-            for i in range(1, len(data), 3)]
+
+    if len(data) == 1 + 3 * data[0]:
+        records = [(int.from_bytes(data[i:i + 2], "big"), data[i + 2])
+                   for i in range(1, len(data), 3)]
+    elif len(data) % 3 == 0:
+        # Older ISO 14230-3 replies can omit the count byte.
+        records = [(int.from_bytes(data[i:i + 2], "big"), data[i + 2])
+                   for i in range(0, len(data), 3)]
+    else:
+        raise ValueError("Unexpected or incomplete DTC list")
+
+    return [(code, status) for code, status in records
+            if not (code == 0xFFFF and status == 0x88)]
+
+
+def vag_dtc_code(code):
+    return f"{code:05d}"
+
+
+def vag_p_code(code):
+    if not 16384 <= code <= 20479:
+        return ""
+    block, number = divmod(code - 16384, 1024)
+    if block < 4 and number <= 999:
+        return f"P{block}{number:03d}"
+    return ""
+
+
+def dtc_status_details(status):
+    names = (
+        ("Test failed", 0x01),
+        ("Failed this cycle", 0x02),
+        ("Pending", 0x04),
+        ("Confirmed", 0x08),
+        ("Not completed since clear", 0x10),
+        ("Failed since clear", 0x20),
+        ("Not completed this cycle", 0x40),
+        ("Warning indicator requested", 0x80),
+    )
+    flags = [name for name, bit in names if status & bit]
+    fault_type = status & 0x7F
+    intermittent = bool(status & 0x80)
+
+    if flags:
+        text = ", ".join(flags)
+        if fault_type:
+            text += f"; KWP fault type {fault_type:02d}"
+    else:
+        text = f"KWP fault type {fault_type:02d}"
+    if intermittent:
+        text += "; intermittent"
+    return text
 
 
 NUMERIC_FORMATS = {
@@ -547,15 +597,30 @@ class Tester:
         ttk.Label(errors, textvariable=self.dtc_status).pack(anchor="w", pady=(8, 4))
         dtc_table = ttk.Frame(errors)
         dtc_table.pack(fill="both", expand=True)
-        self.dtc_list = ttk.Treeview(dtc_table, columns=("code", "status"), show="headings")
+        self.dtc_list = ttk.Treeview(
+            dtc_table,
+            columns=("code", "vag", "pcode", "status", "raw_status"),
+            show="headings",
+        )
         self.dtc_list.heading("code", text="Code")
+        self.dtc_list.heading("vag", text="VAG")
+        self.dtc_list.heading("pcode", text="P-code")
         self.dtc_list.heading("status", text="Status")
-        self.dtc_list.column("code", width=160)
-        self.dtc_list.column("status", width=160)
+        self.dtc_list.heading("raw_status", text="Status byte")
+        self.dtc_list.column("code", width=100)
+        self.dtc_list.column("vag", width=90)
+        self.dtc_list.column("pcode", width=90)
+        self.dtc_list.column("status", width=300)
+        self.dtc_list.column("raw_status", width=90)
         dtc_scroll = ttk.Scrollbar(dtc_table, orient="vertical", command=self.dtc_list.yview)
         self.dtc_list.configure(yscrollcommand=dtc_scroll.set)
         dtc_scroll.pack(side="right", fill="y")
         self.dtc_list.pack(side="left", fill="both", expand=True)
+        self.dtc_detail = tk.StringVar(value="")
+        ttk.Label(errors, textvariable=self.dtc_detail, wraplength=760, justify="left").pack(
+            anchor="w", pady=(6, 0)
+        )
+        self.dtc_list.bind("<<TreeviewSelect>>", self.select_dtc)
 
         self.coding_title = tk.StringVar()
         ttk.Label(coding, textvariable=self.coding_title).pack(anchor="w", pady=(0, 6))
@@ -1269,6 +1334,7 @@ class Tester:
 
     def clear_dtc_results(self, message="DTCs not read."):
         self.dtc_list.delete(*self.dtc_list.get_children())
+        self.dtc_detail.set("")
         self.dtc_status.set(message)
 
     def show_dtcs(self, records):
@@ -1277,7 +1343,29 @@ class Tester:
             f"ECU {self.last_ecu:02X}: No DTCs reported."
         )
         for code, status in records:
-            self.dtc_list.insert("", "end", values=(f"0x{code:04X}", f"0x{status:02X}"))
+            self.dtc_list.insert(
+                "",
+                "end",
+                values=(
+                    f"0x{code:04X}",
+                    vag_dtc_code(code),
+                    vag_p_code(code) or "-",
+                    dtc_status_details(status),
+                    f"0x{status:02X}",
+                ),
+            )
+
+    def select_dtc(self, _event=None):
+        selected = self.dtc_list.selection()
+        if not selected:
+            self.dtc_detail.set("")
+            return
+        values = self.dtc_list.item(selected[0], "values")
+        if len(values) >= 5:
+            self.dtc_detail.set(
+                f"{values[0]} / VAG {values[1]} / P-code {values[2]} / "
+                f"Status {values[4]}: {values[3]}"
+            )
 
     def exit(self):
         self.disconnect("Disconnected")

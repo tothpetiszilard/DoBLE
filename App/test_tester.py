@@ -11,9 +11,9 @@ from labels import decode_coding, find_label_file, load_labels
 
 from tester import (
     CLEAR_DTCS, DEFAULT_MODULES, GATEWAY_INSTALLATION, READ_DTCS, Tester,
-    ascii_id, block_fields, decode_field, dtc_records,
+    ascii_id, block_fields, decode_field, dtc_records, dtc_status_details,
     gateway_coding, hardware_part_number, installation_modules, module_choices,
-    positive_data, reply_data, vw_identity_details, vw_software_id,
+    positive_data, reply_data, vag_dtc_code, vag_p_code, vw_identity_details, vw_software_id,
 )
 
 
@@ -184,10 +184,21 @@ class ReplyTests(unittest.TestCase):
     def test_dtc_report_rejects_truncated_and_negative_responses(self):
         self.assertEqual(dtc_records(positive_data(bytes.fromhex("58 01 AB CD 20"), 0x18)), [(0xABCD, 0x20)])
         self.assertEqual(dtc_records(positive_data(bytes.fromhex("58 00"), 0x18)), [])
+        self.assertEqual(dtc_records(bytes.fromhex("AB CD 20 00 03 6E")), [(0xABCD, 0x20), (0x0003, 0x6E)])
+        self.assertEqual(dtc_records(bytes.fromhex("01 FF FF 88")), [])
         with self.assertRaisesRegex(ValueError, "incomplete"):
             dtc_records(positive_data(bytes.fromhex("58 02 AB CD 20"), 0x18))
         with self.assertRaisesRegex(ValueError, "0x11"):
             positive_data(bytes.fromhex("7F 18 11"), 0x18)
+
+    def test_dtc_codes_and_status_are_decoded(self):
+        self.assertEqual(vag_dtc_code(0x023D), "00573")
+        self.assertEqual(vag_p_code(0x023D), "")
+        self.assertEqual(vag_p_code(0x4000), "P0000")
+        self.assertEqual(vag_p_code(0x4401), "P1001")
+        self.assertIn("Confirmed", dtc_status_details(0x08))
+        self.assertIn("Failed since clear", dtc_status_details(0x20))
+        self.assertIn("intermittent", dtc_status_details(0xA8))
 
     def test_known_measurements_and_unknown_type(self):
         fields = block_fields(bytes.fromhex("01 32 50 05 0A B9 07 14 C8 FF 01 02"))
@@ -414,7 +425,10 @@ class DemoGUI(unittest.TestCase):
         tester.send(*READ_DTCS)
         tester.read_events()
         row, = tester.dtc_list.get_children()
-        self.assertEqual(tester.dtc_list.item(row, "values"), ("0x0425", "0x20"))
+        self.assertEqual(
+            tester.dtc_list.item(row, "values"),
+            ("0x0425", "01061", "-", "Failed since clear; KWP fault type 32", "0x20"),
+        )
         with patch("tester.messagebox.askyesno", return_value=True):
             tester.clear_dtcs()
         tester.read_events()
