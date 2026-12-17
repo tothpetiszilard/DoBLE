@@ -13,7 +13,7 @@ BLE L2CAP CoC (`PSM 0x004F`, device name `ESP32_DOBLE`) diagnostic adapter for c
 ## Build & Flash
 
 ```sh
-source /Users/tothpetiszilard/Data/ESP32/esp-idf/export.sh
+source ~/esp-idf/export.sh
 cd Firmware/ESP32
 idf.py set-target esp32
 idf.py build flash monitor
