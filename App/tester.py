@@ -323,6 +323,10 @@ class Tester:
         self.status = tk.StringVar(value="Disconnected")
         self.identity = tk.StringVar(value="Not read")
         self.id_details = tk.StringVar()
+        self.software_id = tk.StringVar()
+        self.revision_id = tk.StringVar()
+        self.workshop = tk.StringVar()
+        self.id_note = tk.StringVar()
         self.coding = self.coding_ecu = ""
         self.gateway_revision = None
         self.hardware_id = tk.StringVar()
@@ -342,30 +346,66 @@ class Tester:
         self.ecu_box.bind("<Return>", self.reset_blocks)
         self.id_button = ttk.Button(top, text="Read ECU ID", command=self.read_id)
         self.id_button.pack(side="left", padx=8)
-        ttk.Label(frame, text="ECU ID (ASCII)").pack(anchor="w", pady=(10, 0))
-        ttk.Entry(frame, textvariable=self.identity, state="readonly").pack(fill="x")
-        identity_details = ttk.Frame(frame)
-        identity_details.pack(fill="x")
-        ttk.Label(identity_details, textvariable=self.id_details).pack(side="left")
-        self.coding_button = ttk.Button(identity_details, command=self.show_coding)
-        ttk.Label(frame, textvariable=self.hardware_id).pack(anchor="w")
-        diagnostics = ttk.Frame(frame)
-        diagnostics.pack(fill="x", pady=(6, 0))
-        self.hw_button = ttk.Button(diagnostics, text="Read HW part number", command=self.read_hardware_id)
-        self.hw_button.pack(side="left")
+        identity = ttk.LabelFrame(frame, text="ECU information", padding=8)
+        identity.pack(fill="x", pady=(10, 0))
+        for column in (1, 3, 5):
+            identity.columnconfigure(column, weight=1)
+        for column, (title, variable) in enumerate((
+            ("Software", self.software_id), ("Revision", self.revision_id), ("WSC", self.workshop),
+        )):
+            ttk.Label(identity, text=title + ":").grid(row=0, column=column * 2, sticky="w", padx=(0, 4))
+            ttk.Label(identity, textvariable=variable).grid(row=0, column=column * 2 + 1, sticky="w", padx=(0, 12))
+        ttk.Label(identity, text="ASCII ID:").grid(row=1, column=0, sticky="w", pady=(6, 0))
+        ttk.Entry(identity, textvariable=self.identity, state="readonly").grid(
+            row=1, column=1, columnspan=5, sticky="ew", pady=(6, 0))
+        self.hw_button = ttk.Button(identity, text="Read HW part number", command=self.read_hardware_id)
+        self.hw_button.grid(row=2, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        ttk.Label(identity, textvariable=self.hardware_id).grid(row=2, column=2, columnspan=4, sticky="w")
+        ttk.Label(identity, textvariable=self.id_note).grid(row=3, column=0, columnspan=6, sticky="w")
+
+        self.tabs = ttk.Notebook(frame)
+        self.tabs.pack(fill="both", expand=True, pady=(8, 0))
+        measurements = ttk.Frame(self.tabs, padding=8)
+        errors = ttk.Frame(self.tabs, padding=8)
+        coding = ttk.Frame(self.tabs, padding=8)
+        self.tabs.add(measurements, text="Measurement blocks")
+        self.tabs.add(errors, text="Error codes")
+        self.tabs.add(coding, text="Coding")
+
+        diagnostics = ttk.Frame(errors)
+        diagnostics.pack(fill="x")
         self.dtc_button = ttk.Button(diagnostics, text="Read DTCs", command=lambda: self.send(*READ_DTCS))
-        self.dtc_button.pack(side="left", padx=6)
+        self.dtc_button.pack(side="left")
         if bench:
             self.clear_button = ttk.Button(diagnostics, text="Clear DTCs...", command=self.clear_dtcs)
-            self.clear_button.pack(side="left")
-        label_bar = ttk.Frame(frame)
+            self.clear_button.pack(side="left", padx=6)
+        self.dtc_status = tk.StringVar(value="DTCs not read.")
+        ttk.Label(errors, textvariable=self.dtc_status).pack(anchor="w", pady=(8, 4))
+        dtc_table = ttk.Frame(errors)
+        dtc_table.pack(fill="both", expand=True)
+        self.dtc_list = ttk.Treeview(dtc_table, columns=("code", "status"), show="headings")
+        self.dtc_list.heading("code", text="Code")
+        self.dtc_list.heading("status", text="Status")
+        self.dtc_list.column("code", width=160)
+        self.dtc_list.column("status", width=160)
+        dtc_scroll = ttk.Scrollbar(dtc_table, orient="vertical", command=self.dtc_list.yview)
+        self.dtc_list.configure(yscrollcommand=dtc_scroll.set)
+        dtc_scroll.pack(side="right", fill="y")
+        self.dtc_list.pack(side="left", fill="both", expand=True)
+
+        self.coding_title = tk.StringVar()
+        ttk.Label(coding, textvariable=self.coding_title).pack(anchor="w", pady=(0, 6))
+        self.coding_report = ScrolledText(coding, width=76, height=10, padx=8, pady=8, wrap="word")
+        self.coding_report.pack(fill="both", expand=True)
+
+        label_bar = ttk.Frame(measurements)
         label_bar.pack(fill="x", pady=(8, 0))
         self.label_button = ttk.Button(label_bar, text="Load LBL...", command=self.choose_label)
         self.label_button.pack(side="left")
         self.label_status = tk.StringVar(value="No measurement labels loaded")
         ttk.Label(label_bar, textvariable=self.label_status).pack(side="left", padx=8)
-        ttk.Label(frame, text="Select measurement blocks (Ctrl/Cmd-click for multiple)").pack(anchor="w", pady=(10, 0))
-        workspace = ttk.Panedwindow(frame, orient="horizontal")
+        ttk.Label(measurements, text="Select measurement blocks (Ctrl/Cmd-click for multiple)").pack(anchor="w", pady=(10, 0))
+        workspace = ttk.Panedwindow(measurements, orient="horizontal")
         workspace.pack(fill="both", expand=True)
         table = ttk.Frame(workspace)
         workspace.add(table, weight=1)
@@ -405,16 +445,7 @@ class Tester:
 
         readings.bind("<Configure>", resize_readings)
         self.live_rows.bind("<Configure>", resize_readings)
-        self.payload_label = tk.StringVar(value="Raw block payload")
-        ttk.Label(frame, textvariable=self.payload_label).pack(anchor="w", pady=(6, 0))
-        details = ttk.Frame(frame)
-        details.pack(fill="x")
-        self.payload_view = tk.Text(details, wrap="word", height=3, width=1, state="disabled")
-        detail_scroll = ttk.Scrollbar(details, orient="vertical", command=self.payload_view.yview)
-        self.payload_view.configure(yscrollcommand=detail_scroll.set)
-        detail_scroll.pack(side="right", fill="y")
-        self.payload_view.pack(side="left", fill="x", expand=True)
-        bottom = ttk.Frame(frame)
+        bottom = ttk.Frame(measurements)
         bottom.pack(fill="x", pady=6)
         self.block_input = ttk.Entry(bottom, width=6)
         self.block_input.pack(side="left")
@@ -423,9 +454,10 @@ class Tester:
         self.poll_button.pack(side="right")
         self.log_button = ttk.Button(bottom, text="Start CSV logging...", command=self.toggle_logging)
         self.log_button.pack(side="left", padx=8)
-        ttk.Label(frame, textvariable=self.log_status, wraplength=680).pack(anchor="w")
+        ttk.Label(measurements, textvariable=self.log_status, wraplength=680).pack(anchor="w")
         ttk.Label(frame, textvariable=self.status, wraplength=680).pack(anchor="w")
         self.reset_blocks()
+        self.ecu.trace_add("write", self.ecu_changed)
         self.update_controls()
         root.protocol("WM_DELETE_WINDOW", self.exit)
         root.after(40, self.read_events)
@@ -438,43 +470,48 @@ class Tester:
         self.select_profile()
         self.populate_blocks()
 
+    def ecu_changed(self, *_args):
+        if self.ecu.get().strip() != self.label_ecu:
+            self.reset_identity()
+
     def reset_identity(self):
         self.gateway_revision = None
         self.identity.set("Not read")
         self.id_details.set("")
+        self.software_id.set("")
+        self.revision_id.set("")
+        self.workshop.set("")
+        self.id_note.set("")
         self.hardware_id.set("")
         self.set_coding("")
+        self.clear_dtc_results()
 
     def set_coding(self, coding):
         self.coding = coding
         self.coding_ecu = self.ecu.get().strip() if coding else ""
-        if coding:
-            self.coding_button.configure(text=f"Coding: {coding}")
-            self.coding_button.pack(side="left", padx=8)
-        else:
-            self.coding_button.pack_forget()
+        self.show_coding()
 
     def show_coding(self):
         if not self.coding or not self.coding_ecu == self.ecu.get().strip() == self.label_ecu:
-            self.status.set("Read ECU ID for the selected ECU before decoding its coding.")
-            return
-        window = tk.Toplevel(self.root)
-        kind = "Long" if self.gateway_revision else "Short"
-        window.title(f"{kind} coding {self.coding} - ECU {self.last_ecu:02X}")
-        report = ScrolledText(window, width=76, height=20, padx=8, pady=8, wrap="word")
-        report.pack(fill="both", expand=True)
-        if self.gateway_revision:
+            self.coding_title.set("Coding not available")
+            text = "Read ECU ID for the selected ECU to view its coding."
+        elif self.gateway_revision:
+            self.coding_title.set(f"Long coding: {self.coding}")
             rows = [f"Byte {index}:  {byte:02X}    {byte:08b}"
                     for index, byte in enumerate(bytes.fromhex(self.coding))]
             text = f"Long coding: {self.coding}\n\nHex and binary (bits 7 to 0)\n" + "\n".join(rows)
         elif self.coding_labels:
+            self.coding_title.set(f"Short coding: {self.coding}")
             decoded = decode_coding(self.coding, self.coding_labels)
             summary = "\n".join(decoded) or "No supported short-coding masks found in this LBL."
             text = f"{self.label_path.name}\n\n{summary}\n\nLBL reference:\n" + "\n".join(self.coding_labels)
         else:
+            self.coding_title.set(f"Short coding: {self.coding}")
             text = "No short-coding definitions loaded. Use Load LBL... with the matching ECU label file."
-        report.insert("1.0", text)
-        report.configure(state="disabled")
+        self.coding_report.configure(state="normal")
+        self.coding_report.delete("1.0", "end")
+        self.coding_report.insert("1.0", text)
+        self.coding_report.configure(state="disabled")
 
     def select_profile(self, part=None):
         self.label_ecu = self.ecu.get().strip()
@@ -507,6 +544,7 @@ class Tester:
             self.label_status.set("Read ECU ID to match an LBL")
         else:
             self.label_status.set(f"{'Manual' if manual else 'Matched'}: {path.name}")
+        self.show_coding()
 
     def populate_blocks(self, *, clear_results=False):
         selected = self.blocks.selection()
@@ -521,13 +559,11 @@ class Tester:
             self.set_block_values(iid, *rows.get(iid, ()))
         self.blocks.selection_set(selected or (str(defaults[0]),))
         self.rebuild_live_rows(self.blocks.selection())
-        self.show_payload()
 
     def show_selection(self, _event=None):
         selected = self.blocks.selection()
         if selected != tuple(self.live_cards):
             self.rebuild_live_rows(selected)
-        self.show_payload()
 
     def rebuild_live_rows(self, selected):
         for child in self.live_rows.winfo_children():
@@ -586,32 +622,6 @@ class Tester:
             self.manual_profiles[(ecu, self.label_part)] = (path, labels, coding)
         self.apply_profile(path, labels, coding, manual=manual)
         return True
-
-    def show_payload(self):
-        selected = self.blocks.selection()
-        focus = self.blocks.focus()
-        iid = focus if focus in selected else next(iter(selected), None)
-        data = self.payloads.get(iid)
-        block = self.labels.get(int(iid)) if iid is not None else None
-        label = "Block details / raw payload" if iid is None else f"Block {int(iid):03d} details"
-        if data is not None:
-            label += f" ({len(data)} bytes)"
-        lines = []
-        if block:
-            values = block_fields(data) if data is not None else ("",) * 4
-            for slot, (name, notes) in sorted(block.fields.items()):
-                line = f"{slot}. {name}: {values[slot - 1] or '-'}"
-                lines.append(f"{line}  [{notes}]" if notes else line)
-        if data is not None:
-            lines.append(data.hex(" ").upper())
-        text = "\n".join(lines)
-        if label == self.payload_label.get() and text == self.payload_view.get("1.0", "end-1c"):
-            return
-        self.payload_view.configure(state="normal")
-        self.payload_view.delete("1.0", "end")
-        self.payload_view.insert("1.0", text)
-        self.payload_view.configure(state="disabled")
-        self.payload_label.set(label)
 
     def insert_block(self, number):
         iid = str(number)
@@ -743,6 +753,10 @@ class Tester:
             self.gateway_revision = None
             self.identity.set("Reading...")
             self.id_details.set("")
+            self.software_id.set("")
+            self.revision_id.set("")
+            self.workshop.set("")
+            self.id_note.set("")
             self.set_coding("")
 
     def read_hardware_id(self):
@@ -787,9 +801,10 @@ class Tester:
                 self.populate_blocks()
             for iid in self.blocks.get_children():
                 self.set_block_values(iid)
-            self.show_payload()
             self.last_ecu = ecu
         self.pending = (service, *parameters)
+        if self.pending == READ_DTCS:
+            self.clear_dtc_results("Reading DTCs...")
         if service == 0x21:
             self.status.set(f"Reading block {parameters[0]:03d}...")
         else:
@@ -898,6 +913,8 @@ class Tester:
             elif request == GATEWAY_CODING:
                 shop, coding = gateway_coding(reply_data(payload, service, parameter), self.gateway_revision)
                 self.id_details.set(f"{self.id_details.get()}  {shop}")
+                self.workshop.set(shop[5:])
+                self.id_note.set("")
                 self.set_coding(coding)
                 self.status.set("Gateway long coding and WSC received.")
             elif request == IDENTIFICATION:
@@ -909,6 +926,15 @@ class Tester:
                 self.status.set("ECU ID received.")
                 software = vw_software_id(data)
                 part = software[0] if software else None
+                if software:
+                    self.software_id.set(part)
+                    self.revision_id.set(software[1])
+                    if coding:
+                        self.workshop.set(workshop_id(data[20:26])[5:])
+                    else:
+                        self.id_note.set("Coding and WSC format not recognized.")
+                else:
+                    self.id_note.set("Part number, coding and WSC format not recognized; see ASCII ID.")
                 changed = self.label_part is not None and self.label_part != part
                 if changed:
                     self.payloads.clear()
@@ -919,6 +945,7 @@ class Tester:
                 if self.last_ecu == 0x1F and part == "1K0907530P" and data[16:17] == b"\x10":
                     self.gateway_revision = software[1]
                     self.id_details.set(f"SW: {part}  Rev: {self.gateway_revision}")
+                    self.id_note.set("Reading gateway coding and WSC...")
                     if self.send(*GATEWAY_CODING):
                         self.status.set("Reading gateway long coding and WSC...")
             else:
@@ -926,7 +953,6 @@ class Tester:
                 self.payloads[str(parameter)] = data
                 self.log_measurement(parameter, data)
                 self.set_block_values(str(parameter), "OK")
-                self.show_payload()
                 self.status.set(f"Block {parameter:03d} updated.")
         except ValueError as error:
             if request == IDENTIFICATION:
@@ -942,10 +968,12 @@ class Tester:
             elif request == GATEWAY_CODING:
                 self.set_coding("")
                 self.id_details.set(f"{self.id_details.get()}  (long coding and WSC unavailable)")
+                self.id_note.set("Long coding and WSC unavailable.")
+            elif request == READ_DTCS:
+                self.clear_dtc_results(f"DTC read failed: {error}")
             elif service == 0x21:
                 self.payloads.pop(str(parameter), None)
                 self.set_block_values(str(parameter), str(error))
-                self.show_payload()
             if verifying:
                 self.status.set(f"Clear acknowledged; readback failed: {error}")
             elif request == CLEAR_DTCS:
@@ -955,14 +983,17 @@ class Tester:
         if self.polling:
             self.poll_timer = self.root.after(350, self.poll_next)
 
+    def clear_dtc_results(self, message="DTCs not read."):
+        self.dtc_list.delete(*self.dtc_list.get_children())
+        self.dtc_status.set(message)
+
     def show_dtcs(self, records):
-        window = tk.Toplevel(self.root)
-        window.title(f"DTCs - ECU {self.last_ecu:02X}")
-        report = ScrolledText(window, width=40, height=8, padx=8, pady=8)
-        report.pack(fill="both", expand=True)
-        text = "\n".join(f"Code 0x{code:04X}   Status 0x{status:02X}" for code, status in records)
-        report.insert("1.0", text if records else "No DTCs reported.")
-        report.configure(state="disabled")
+        self.clear_dtc_results(
+            f"ECU {self.last_ecu:02X}: {len(records)} DTC(s)." if records else
+            f"ECU {self.last_ecu:02X}: No DTCs reported."
+        )
+        for code, status in records:
+            self.dtc_list.insert("", "end", values=(f"0x{code:04X}", f"0x{status:02X}"))
 
     def exit(self):
         self.disconnect("Disconnected")

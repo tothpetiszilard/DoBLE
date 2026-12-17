@@ -17,9 +17,10 @@ Allow Bluetooth access if prompted. The app scans for five seconds and connects
 automatically if it finds one tester. If it finds multiple testers, select one
 by number; their Bluetooth identifiers distinguish devices with the same name.
 Choose an ECU preset or type a hexadecimal ECU address,
-then click **Read ECU ID**. The app shows printable ASCII and uses a dot for
-nonprintable bytes. Select one or more measurement blocks and click **Start
-live polling**. Blocks are polled in order with one request in flight.
+then click **Read ECU ID**. The ECU information table stays above the
+**Measurement blocks**, **Error codes**, and **Coding** tabs. It shows
+printable ASCII and uses a dot for nonprintable bytes. On **Measurement blocks**,
+select one or more blocks and click **Start live polling**. Blocks are polled in order with one request in flight.
 Use **Add block** to enter another block number in decimal.
 
 On Linux, install Bleak in the same Python environment used to launch the GUI.
@@ -49,15 +50,15 @@ the high-bit flag found on older 8P clusters; the raw ASCII view still marks
 that byte as nonprintable. **Read HW part number** uses a separate identification
 request. Unsupported ECU layouts and services may not return these fields.
 
-Click **Coding** after reading the ECU ID to decode the current short coding
-using the selected LBL's `Cxx` records. The dialog shows the decoded values and
+Open the **Coding** tab after reading the ECU ID to decode the current short coding
+using the selected LBL's `Cxx` records. The tab shows the decoded values and
 the original label definitions, flags unrecognized values, and does not send
 any requests or write coding. Use **Load LBL...** if the current file has no
 coding definitions or does not match the ECU.
 
 For gateway `1K0 907 530 P`, enter `1F` as the TP2.0 address (not VCDS
 address `19`) and click **Read ECU ID**. When the ID indicates long coding,
-the tester reads `1A 9A` for the nine coding bytes and WSC. Click **Coding**
+the tester reads `1A 9A` for the nine coding bytes and WSC. Open **Coding**
 to inspect hex and binary values without an LBL. The plaintext `1K-19.lbl`
 is a redirect index: it confirms the nine-byte format for this part and
 points to `1K0-907-530-V3.clb`, but contains no bit descriptions. The tester
@@ -65,7 +66,7 @@ does not read encrypted CLB files or display named long-coding options.
 Demo mode replays the gateway identification capture at `1F`; live gateway
 operation has not been verified.
 
-**Read DTCs** shows the stored codes and their status bytes in hex. Save the
+On the **Error codes** tab, **Read DTCs** shows the stored codes and their status bytes in hex. Save the
 results before clearing. For bench ECUs `01` and `07`, launch with `--bench` to
 enable **Clear DTCs...** and confirm the target in the prompt. Clearing can
 erase fault history and associated records. After a matching acknowledgment,
@@ -84,7 +85,7 @@ status/bit fields, and text pairs. Time values use `h:mm` (for example, `2:05`).
 Mileage fields of type `0x24` report distance in 10 km steps, so the final
 odometer digit is not available from that field. Unknown encodings are shown as
 hex. Selected blocks appear as live rows with four readings and their labels.
-The focused block's complete raw payload is available below the live display.
+Complete raw payloads are available in the CSV log.
 
 **Read ECU ID** selects an LBL by the ECU's software part number, not its
 diagnostic address. It looks in the repository root, `LBL/`, and `App/profiles/`
@@ -97,7 +98,7 @@ if present, otherwise the bundled [8P_Dash BMM profile](profiles/03G-906-021-BMM
 If there is no match, or you want a different file, use **Load LBL...**.
 A manual selection overrides the automatic match for that software part
 number during the current run. LBL groups become selectable blocks, and the
-details pane pairs field names and notes with live values. LBL files describe
+live display pairs field names and notes with values. LBL files describe
 the fields; the ECU's payload still determines numeric conversion. Adaptation,
 coding, and redirect-only files are not used to send diagnostic commands.
 

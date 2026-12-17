@@ -219,6 +219,9 @@ class DemoGUI(unittest.TestCase):
             send.assert_called_with(0x1F, 0x1A, 0x9A)
         self.assertEqual(tester.coding, "E9827F46500602F102")
         self.assertEqual(tester.id_details.get(), "SW: 1K0907530P  Rev: 0192  WSC: 12345 123 12345")
+        self.assertEqual((tester.software_id.get(), tester.revision_id.get(), tester.workshop.get()),
+                         ("1K0907530P", "0192", "12345 123 12345"))
+        self.assertIn("Byte 0:  E9", tester.coding_report.get("1.0", "end-1c"))
         tester.read_id()
         with patch.object(tester.bridge, "send"):
             tester.read_events()
@@ -262,10 +265,64 @@ class DemoGUI(unittest.TestCase):
 
                 identify(OLDER_CLUSTER_ID[2:])
                 self.assertEqual(tester.live_cards["1"][1][0].cget("text"), "MY7 Speed")
-                self.assertEqual(tester.coding_button.cget("text"), "Coding: 0004003")
+                self.assertEqual(tester.coding_title.get(), "Short coding: 0004003")
                 identify(b"8P0920931Z  0090")
                 self.assertEqual(tester.live_cards["1"][1][0].cget("text"), "Field 1")
                 self.assertIn("8P0920931Z", tester.label_status.get())
+
+    def test_tabs_show_dtc_results_and_clear_stale_data(self):
+        try:
+            root = tk.Tk()
+        except tk.TclError as error:
+            self.skipTest(f"No Tk display: {error}")
+        root.withdraw()
+        tester = Tester(root, demo=True, bench=True)
+        self.addCleanup(tester.exit)
+        self.assertEqual([tester.tabs.tab(tab, "text") for tab in tester.tabs.tabs()],
+                         ["Measurement blocks", "Error codes", "Coding"])
+        tester.toggle_connection()
+        tester.read_events()
+        tester.send(*READ_DTCS)
+        tester.read_events()
+        row, = tester.dtc_list.get_children()
+        self.assertEqual(tester.dtc_list.item(row, "values"), ("0x0425", "0x20"))
+        with patch("tester.messagebox.askyesno", return_value=True):
+            tester.clear_dtcs()
+        tester.read_events()
+        self.assertFalse(tester.dtc_list.get_children())
+        self.assertIn("No DTCs", tester.dtc_status.get())
+        tester.send(*READ_DTCS)
+        tester.finish_read("OK", "7F 18 11")
+        self.assertIn("failed", tester.dtc_status.get())
+        tester.show_dtcs([(0x0425, 0x20)])
+        tester.ecu.set("01 - Engine")
+        self.assertEqual(tester.dtc_status.get(), "DTCs not read.")
+        self.assertFalse(tester.dtc_list.get_children())
+        self.assertEqual(tester.coding_title.get(), "Coding not available")
+
+    def test_coding_tab_refreshes_when_labels_change(self):
+        try:
+            root = tk.Tk()
+        except tk.TclError as error:
+            self.skipTest(f"No Tk display: {error}")
+        root.withdraw()
+        tester = Tester(root, demo=True)
+        self.addCleanup(tester.exit)
+        tester.toggle_connection()
+        tester.read_events()
+        with patch.object(tester.bridge, "send"):
+            tester.read_id()
+        tester.finish_read("OK", OLDER_CLUSTER_ID.hex())
+        self.assertEqual((tester.software_id.get(), tester.revision_id.get(), tester.workshop.get()),
+                         ("8P0920930F", "0110", "80093 222 69422"))
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "coding.lbl"
+            path.write_text("C01,xxxxxx?: Illumination\nC02,3 = Needles and Scales On\n", encoding="utf-8")
+            self.assertTrue(tester.load_profile(path))
+            self.assertIn("Needles and Scales On", tester.coding_report.get("1.0", "end-1c"))
+        tester.ecu.set("01")
+        self.assertEqual(tester.software_id.get(), "")
+        self.assertEqual(tester.coding_title.get(), "Coding not available")
 
     def test_csv_logs_fresh_selected_replies_and_appends_on_restart(self):
         try:
@@ -401,12 +458,8 @@ class DemoGUI(unittest.TestCase):
             path.write_text("003,0,Test group\n003,4,Clock\n050,1,Temperature\n", encoding="utf-8")
             self.assertTrue(tester.load_profile(path))
             tester.populate_blocks()
-        tester.blocks.focus("3")
-        tester.show_payload()
-        details = tester.payload_view.get("1.0", "end-1c")
-        self.assertIn("4. Clock: 2:25", details)
         self.assertEqual(tester.live_cards["3"][1][3].cget("text"), "Clock")
-        self.assertEqual(details.splitlines()[-1], payload)
+        self.assertEqual(tester.live_cards["3"][0][3].cget("text"), "2:25")
         self.assertEqual(tester.blocks.set("3", "label"), "Test group")
         self.assertTrue(tester.blocks.exists("50"))
         tester.toggle_polling()

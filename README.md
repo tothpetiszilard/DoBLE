@@ -14,6 +14,9 @@ I have 2 old VAG cars at home, and few more in the family.
 I also have several diagnostic tester options already, but none of them are working ony any OS other than Windows...
 I have a great experience in automotive area, and already available open-sourced KWP/VWTP code (see redFIS).
 
+<b> Picture about the current status:</b><br>
+<img src="https://github.com/tothpetiszilard/DoBLE/blob/main/media/screenshot1_macOS.jpg" alt="picture">
+
 For ECU identification and live measurement blocks, see the
 [portable diagnostic tester](App/README.md).
 
