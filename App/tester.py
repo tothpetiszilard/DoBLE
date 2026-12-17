@@ -1,5 +1,6 @@
 import argparse
 import csv
+import json
 import queue
 import subprocess
 import sys
@@ -7,7 +8,7 @@ import threading
 import tkinter as tk
 from datetime import datetime, timezone
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 from tkinter.scrolledtext import ScrolledText
 
 from labels import decode_coding, find_label_file, load_labels
@@ -241,6 +242,10 @@ class ProcessBridge:
 
     def send(self, ecu, *request):
         self.process.stdin.write(bytes((ecu, *request)).hex(" ") + "\n")
+        self.process.stdin.flush()
+
+    def select_device(self, index):
+        self.process.stdin.write(f"SELECT {index}\n")
         self.process.stdin.flush()
 
     def close(self):
@@ -710,7 +715,7 @@ class Tester:
         except OSError as error:
             self.status.set(f"Could not launch BLE helper: {error}")
         else:
-            self.status.set("Connecting to KW36_DOBLE..." if not self.demo else "Starting demo...")
+            self.status.set("Searching for DoBLE testers..." if not self.demo else "Starting demo...")
         self.update_controls()
 
     def disconnect(self, message):
@@ -833,9 +838,30 @@ class Tester:
             except queue.Empty:
                 break
             kind, _, value = line.partition(" ")
-            if kind == "READY":
+            if kind == "DEVICES":
+                try:
+                    devices = json.loads(value)
+                    if (not isinstance(devices, list) or len(devices) < 2 or
+                            any(not isinstance(device, list) or len(device) != 2 or
+                                not all(isinstance(part, str) for part in device) for device in devices)):
+                        raise ValueError("Invalid device list")
+                    choices = "\n".join(f"{i + 1}. {name} ({identifier})"
+                                        for i, (name, identifier) in enumerate(devices))
+                    selected = simpledialog.askinteger(
+                        "Select tester", f"Select a DoBLE tester:\n\n{choices}",
+                        parent=self.root, minvalue=1, maxvalue=len(devices),
+                    )
+                    if selected is None:
+                        self.disconnect("Connection cancelled.")
+                    elif self.bridge:
+                        self.bridge.select_device(selected - 1)
+                        self.status.set(f"Connecting to {devices[selected - 1][0]}...")
+                except (ValueError, OSError) as error:
+                    self.disconnect(f"BLE device selection failed: {error}")
+            elif kind == "READY":
                 self.ready = True
-                self.status.set("Demo mode (simulated data)" if self.demo else "KW36 connected.")
+                self.status.set("Demo mode (simulated data)" if self.demo else
+                                f"{value or 'DoBLE tester'} connected.")
             elif kind in ("ERR", "CLOSED"):
                 self.disconnect(value)
             elif kind in ("OK", "STATUS") and self.pending:
@@ -853,7 +879,7 @@ class Tester:
         self.verifying_clear = False
         try:
             if kind == "STATUS":
-                raise ValueError(STATUSES.get(int(value), f"KW36 status {value}"))
+                raise ValueError(STATUSES.get(int(value), f"DoBLE status {value}"))
             payload = bytes.fromhex(value)
             if request == CLEAR_DTCS:
                 if positive_data(payload, service) != bytes(request[1:]):

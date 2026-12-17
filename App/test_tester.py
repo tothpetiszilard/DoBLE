@@ -1,10 +1,11 @@
 import csv
+import queue
 import tkinter as tk
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from labels import decode_coding, find_label_file, load_labels
 
@@ -163,6 +164,40 @@ class ReplyTests(unittest.TestCase):
         self.assertEqual(decode_field(50, 0, 129), "100.0 mbar")
         self.assertEqual(decode_field(61, 0, 130), "2.00")
         self.assertEqual(decode_field(0xFF, 1, 2), "Hex FF 01 02")
+
+
+class DeviceSelectionTests(unittest.TestCase):
+    def make_tester(self):
+        tester = Tester.__new__(Tester)
+        tester.root = Mock()
+        tester.demo = False
+        tester.bridge = Mock()
+        tester.bridge.events = queue.SimpleQueue()
+        tester.status = Mock()
+        tester.update_controls = Mock()
+        tester.disconnect = Mock(side_effect=lambda message: setattr(tester, "bridge", None))
+        return tester
+
+    def test_selects_requested_device_and_displays_connected_name(self):
+        tester = self.make_tester()
+        bridge = tester.bridge
+        bridge.events.put('DEVICES [["KW36_DOBLE", "AA"], ["ESP32_DOBLE", "BB"]]')
+        bridge.events.put("READY ESP32_DOBLE")
+        with patch("tester.simpledialog.askinteger", return_value=2) as dialog:
+            tester.read_events()
+        self.assertIn("ESP32_DOBLE (BB)", dialog.call_args.args[1])
+        bridge.select_device.assert_called_once_with(1)
+        self.assertTrue(tester.ready)
+        tester.status.set.assert_called_with("ESP32_DOBLE connected.")
+
+    def test_cancel_selection_disconnects(self):
+        tester = self.make_tester()
+        bridge = tester.bridge
+        bridge.events.put('DEVICES [["KW36_DOBLE", "AA"], ["ESP32_DOBLE", "BB"]]')
+        with patch("tester.simpledialog.askinteger", return_value=None):
+            tester.read_events()
+        tester.disconnect.assert_called_once_with("Connection cancelled.")
+        bridge.select_device.assert_not_called()
 
 
 class DemoGUI(unittest.TestCase):

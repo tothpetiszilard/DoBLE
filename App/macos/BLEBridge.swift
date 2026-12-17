@@ -6,6 +6,8 @@ private final class BLEBridge: NSObject, CBCentralManagerDelegate, CBPeripheralD
     private let hello: [UInt8] = [0x44, 0x42, 0x4C, 0x45, 1, 1, 0, 1, 0, 0, 1]
     private var central: CBCentralManager!
     private var peripheral: CBPeripheral?
+    private var devices: [(peripheral: CBPeripheral, name: String)] = []
+    private var awaitingSelection = false
     private var channel: CBL2CAPChannel?
     private var input = Data()
     private var output = Data()
@@ -15,7 +17,7 @@ private final class BLEBridge: NSObject, CBCentralManagerDelegate, CBPeripheralD
 
     func run() {
         central = CBCentralManager(delegate: self, queue: .main)
-        armTimeout(25, "Timed out connecting to KW36_DOBLE.")
+        armTimeout(25, "Timed out initializing Bluetooth discovery.")
         DispatchQueue.global().async {
             while let line = readLine() {
                 DispatchQueue.main.async { self.request(line) }
@@ -43,6 +45,14 @@ private final class BLEBridge: NSObject, CBCentralManagerDelegate, CBPeripheralD
     }
 
     private func request(_ line: String) {
+        if awaitingSelection {
+            let fields = line.split(separator: " ")
+            guard fields.count == 2, fields[0] == "SELECT", let index = Int(fields[1]),
+                  devices.indices.contains(index) else { fail("Invalid tester selection.") }
+            awaitingSelection = false
+            connect(index)
+            return
+        }
         let fields = line.split(separator: " ").map { UInt8($0, radix: 16) }
         let bytes = fields.compactMap { $0 }
         guard bytes.count == fields.count, (3...5).contains(bytes.count) else {
@@ -101,17 +111,17 @@ private final class BLEBridge: NSObject, CBCentralManagerDelegate, CBPeripheralD
             input.removeFirst(17)
             timeout?.cancel()
             ready = true
-            emit("READY")
+            emit("READY \(devices.first(where: { $0.peripheral == peripheral })?.name ?? "DoBLE tester")")
         }
         guard !input.isEmpty else { return }
-        guard let pending else { fail("Unexpected data from the KW36.") }
+        guard let pending else { fail("Unexpected data from the DoBLE tester.") }
         guard input.count >= 10 else { return }
         let header = Array(input.prefix(10))
         let length = Int(header[9])
         guard Array(header.prefix(4)) == Array(hello.prefix(4)), header[4] == 0x83, header[5] == 1,
               header[7] == pending.ecu, header[8] == pending.service,
               header[6] == 0 ? (1...254).contains(length) : length == 0 else {
-            fail("Invalid diagnostic reply from the KW36.")
+            fail("Invalid diagnostic reply from the DoBLE tester.")
         }
         guard input.count >= 10 + length else { return }
         let payload = input.dropFirst(10).prefix(length)
@@ -121,14 +131,19 @@ private final class BLEBridge: NSObject, CBCentralManagerDelegate, CBPeripheralD
             emit("OK " + payload.map { String(format: "%02X", $0) }.joined())
         }
         input.removeFirst(10 + length)
-        if !input.isEmpty { fail("Unexpected extra data from the KW36.") }
+        if !input.isEmpty { fail("Unexpected extra data from the DoBLE tester.") }
         timeout?.cancel()
         self.pending = nil
     }
 
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         switch central.state {
-        case .poweredOn: central.scanForPeripherals(withServices: nil)
+        case .poweredOn:
+            central.scanForPeripherals(withServices: nil)
+            timeout?.cancel()
+            let work = DispatchWorkItem { [weak self] in self?.finishScan() }
+            timeout = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: work)
         case .unknown, .resetting: break
         default: fail("Bluetooth is unavailable. Check Bluetooth power and macOS permissions.")
         }
@@ -137,9 +152,31 @@ private final class BLEBridge: NSObject, CBCentralManagerDelegate, CBPeripheralD
     func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral,
                         advertisementData: [String: Any], rssi RSSI: NSNumber) {
         let name = advertisementData[CBAdvertisementDataLocalNameKey] as? String ?? peripheral.name
-        guard self.peripheral == nil, (name == "KW36_DOBLE" || name == "ESP32_DOBLE") else { return }
-        self.peripheral = peripheral
+        guard let name, (name == "KW36_DOBLE" || name == "ESP32_DOBLE"),
+              !devices.contains(where: { $0.peripheral.identifier == peripheral.identifier }) else { return }
+        devices.append((peripheral, name))
+    }
+
+    private func finishScan() {
         central.stopScan()
+        guard !devices.isEmpty else { fail("Timed out finding KW36_DOBLE or ESP32_DOBLE.") }
+        if devices.count == 1 {
+            connect(0)
+        } else {
+            let choices = devices.map { [$0.name, $0.peripheral.identifier.uuidString] }
+            guard let data = try? JSONSerialization.data(withJSONObject: choices),
+                  let json = String(data: data, encoding: .utf8) else {
+                fail("Could not encode the tester list.")
+            }
+            awaitingSelection = true
+            emit("DEVICES \(json)")
+        }
+    }
+
+    private func connect(_ index: Int) {
+        let peripheral = devices[index].peripheral
+        self.peripheral = peripheral
+        armTimeout(25, "Timed out connecting to the DoBLE tester.")
         central.connect(peripheral)
     }
 
@@ -153,7 +190,7 @@ private final class BLEBridge: NSObject, CBCentralManagerDelegate, CBPeripheralD
     }
 
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
-        fail(error?.localizedDescription ?? "KW36 disconnected.")
+        fail(error?.localizedDescription ?? "DoBLE tester disconnected.")
     }
 
     func peripheral(_ peripheral: CBPeripheral, didOpen channel: CBL2CAPChannel?, error: Error?) {
@@ -165,7 +202,7 @@ private final class BLEBridge: NSObject, CBCentralManagerDelegate, CBPeripheralD
             stream.schedule(in: .main, forMode: .default)
             stream.open()
         }
-        armTimeout(5, "Timed out waiting for the KW36 handshake.")
+        armTimeout(5, "Timed out waiting for the DoBLE handshake.")
     }
 
     func stream(_ stream: Stream, handle event: Stream.Event) {

@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 import socket
 import sys
@@ -6,6 +7,7 @@ import sys
 HELLO = bytes.fromhex("44 42 4c 45 01 01 00 01 00 00 01")
 PSM = 0x004F
 DISCOVERY_TIMEOUT = 35
+SCAN_SECONDS = 5
 LE_PUBLIC_ADDRESS_TYPE = 1
 KW36_PASSKEY = 999999
 READ_ONLY_SERVICES = frozenset((0x18, 0x1A, 0x21))
@@ -56,7 +58,7 @@ class Bridge:
                 or reply[11] not in (1, 2) or reply[16] != 0):
             raise ValueError("DoBLE device rejected the BLE handshake or returned an incompatible reply.")
         if self.input:
-            raise ValueError("Unexpected data from the KW36.")
+            raise ValueError("Unexpected data from the DoBLE tester.")
 
     def request(self, ecu, request):
         packet = HELLO[:4] + bytes((3, 1, ecu, len(request))) + request
@@ -70,10 +72,10 @@ class Bridge:
         if (header[:4] != HELLO[:4] or header[4] != 0x83 or header[5] != 1
                 or header[7] != ecu or header[8] != request[0]
                 or (not 1 <= length <= 254 if header[6] == 0 else length != 0)):
-            raise ValueError("Invalid diagnostic reply from the KW36.")
+            raise ValueError("Invalid diagnostic reply from the DoBLE tester.")
         payload = self.receive(length)
         if self.input:
-            raise ValueError("Unexpected extra data from the KW36.")
+            raise ValueError("Unexpected extra data from the DoBLE tester.")
         return "OK " + payload.hex().upper() if length else f"STATUS {header[6]}"
 
     def close(self):
@@ -156,7 +158,7 @@ async def ensure_bonded(device_path, props):
 SUPPORTED_NAMES = ("KW36_DOBLE", "ESP32_DOBLE")
 
 
-async def find_connected_device(names=SUPPORTED_NAMES):
+async def find_connected_devices(names=SUPPORTED_NAMES):
     from dbus_fast import BusType, Message, MessageType
     from dbus_fast.aio import MessageBus
 
@@ -168,7 +170,8 @@ async def find_connected_device(names=SUPPORTED_NAMES):
             member="GetManagedObjects",
         ))
         if reply.message_type == MessageType.ERROR or not reply.body:
-            return None
+            raise ConnectionError("Could not retrieve BlueZ devices.")
+        devices = []
         for path, interfaces in reply.body[0].items():
             device = interfaces.get("org.bluez.Device1")
             if not device:
@@ -176,8 +179,8 @@ async def find_connected_device(names=SUPPORTED_NAMES):
             props = {key: value.value for key, value in device.items()}
             if props.get("Name") in names or props.get("Alias") in names:
                 if props.get("Connected"):
-                    return path, props
-        return None
+                    devices.append((path, props))
+        return devices
     finally:
         bus.disconnect()
 
@@ -187,24 +190,20 @@ async def discover():
         from bleak import BleakScanner
     except ImportError:
         raise RuntimeError("Bleak is required. Install it with: python3 -m pip install bleak") from None
-    connected = await find_connected_device(SUPPORTED_NAMES)
-    if connected is not None:
-        path, props = connected
-        await ensure_bonded(path, props)
-        address = props.get("Address")
-        if address:
-            address_type = props.get("AddressType", "public")
-            return address, 2 if address_type == "random" else 1
-    device = await BleakScanner.find_device_by_filter(
-        lambda d, adv: (d.name in SUPPORTED_NAMES) or (adv.local_name in SUPPORTED_NAMES),
-        timeout=25,
-    )
-    if device is None:
+    connected = await find_connected_devices()
+    devices = {}
+    for path, props in connected:
+        name = props.get("Name") if props.get("Name") in SUPPORTED_NAMES else props.get("Alias")
+        if props.get("Address"):
+            devices[props["Address"]] = (name, path, props)
+    scanned = await BleakScanner.discover(timeout=SCAN_SECONDS, return_adv=True)
+    for device, adv in scanned.values():
+        name = adv.local_name if adv.local_name in SUPPORTED_NAMES else device.name
+        if name in SUPPORTED_NAMES and device.address not in devices:
+            devices[device.address] = (name, device.details.get("path"), device.details.get("props", {}))
+    if not devices:
         raise TimeoutError("Timed out finding KW36_DOBLE or ESP32_DOBLE.")
-    props = device.details.get("props", {})
-    await ensure_bonded(device.details.get("path"), props)
-    address_type = props.get("AddressType", "public")
-    return device.address, 2 if address_type == "random" else 1
+    return [(name, address, path, props) for address, (name, path, props) in devices.items()]
 
 
 async def discover_with_timeout():
@@ -220,8 +219,8 @@ def bind_le_l2cap_socket(channel):
     channel.bind(("00:00:00:00:00:00", 0, 0, LE_PUBLIC_ADDRESS_TYPE))
 
 
-def connect_bridge():
-    address, address_type = asyncio.run(discover_with_timeout())
+def connect_bridge(target):
+    address, address_type = target
     channel = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_SEQPACKET, socket.BTPROTO_L2CAP)
     try:
         bind_le_l2cap_socket(channel)
@@ -229,6 +228,7 @@ def connect_bridge():
         channel.connect((address, PSM, 0, address_type))
         bridge = Bridge(channel)
         bridge.handshake()
+        bridge.target = target
         return bridge
     except Exception:
         channel.close()
@@ -243,7 +243,7 @@ def request_with_reconnect(bridge, ecu, request):
             raise
         bridge.close()
         try:
-            bridge = connect_bridge()
+            bridge = connect_bridge(bridge.target)
         except OSError as reconnect_error:
             raise ConnectionError(
                 f"Reconnecting after an idle BLE disconnect failed: {reconnect_error}"
@@ -260,8 +260,23 @@ def main():
     bridge = None
     stage = "Bluetooth discovery"
     try:
-        bridge = connect_bridge()
-        print("READY", flush=True)
+        devices = asyncio.run(discover_with_timeout())
+        index = 0
+        if len(devices) > 1:
+            print("DEVICES " + json.dumps([[name, address] for name, address, _, _ in devices]), flush=True)
+            selection = sys.stdin.readline().split()
+            if len(selection) != 2 or selection[0] != "SELECT" or not selection[1].isdigit():
+                raise ValueError("Invalid tester selection.")
+            index = int(selection[1])
+            if index >= len(devices):
+                raise ValueError("Invalid tester selection.")
+        name, address, path, props = devices[index]
+        if name == "KW36_DOBLE":
+            asyncio.run(ensure_bonded(path, props))
+        target = (address, 2 if props.get("AddressType", "public") == "random" else 1)
+        stage = "BLE connection"
+        bridge = connect_bridge(target)
+        print("READY " + name, flush=True)
         for line in sys.stdin:
             ecu, request = parse_request(line, "--bench" in sys.argv[1:])
             stage = "diagnostic request"

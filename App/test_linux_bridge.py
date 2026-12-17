@@ -1,10 +1,11 @@
 import asyncio
+import io
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from linux.ble_bridge import (
     Bridge, ChannelSendError, HELLO, LE_PUBLIC_ADDRESS_TYPE,
-    bind_le_l2cap_socket, discover, discover_with_timeout, ensure_bonded,
+    bind_le_l2cap_socket, discover, discover_with_timeout, ensure_bonded, main,
     parse_request, request_with_reconnect,
 )
 
@@ -16,21 +17,68 @@ class LinuxBridgeTests(unittest.TestCase):
         )
         self.assertIsNone(asyncio.run(ensure_bonded(None, {})))
 
-    def test_discover_reuses_connected_bluez_device(self):
-        async def connected(_name):
-            return ("/org/bluez/hci0/dev_00", {
+    def test_discover_combines_connected_and_advertised_devices(self):
+        async def connected():
+            return [("/org/bluez/hci0/dev_00", {
+                "Name": "KW36_DOBLE",
                 "Address": "00:60:37:33:AE:DB",
                 "AddressType": "public",
                 "Paired": True,
                 "Bonded": True,
                 "Connected": True,
-            })
+            })]
 
         fake_bleak = Mock()
+        esp = Mock(name="esp")
+        esp.name = "ESP32_DOBLE"
+        esp.address = "11:22:33:44:55:66"
+        esp.details = {"path": "/esp", "props": {"AddressType": "random"}}
+        adv = Mock(local_name="ESP32_DOBLE")
+        fake_bleak.BleakScanner.discover = AsyncMock(return_value={esp.address: (esp, adv)})
         with patch.dict("sys.modules", {"bleak": fake_bleak}), \
-                patch("linux.ble_bridge.find_connected_device", connected):
-            self.assertEqual(asyncio.run(discover()), ("00:60:37:33:AE:DB", 1))
-        fake_bleak.BleakScanner.find_device_by_name.assert_not_called()
+                patch("linux.ble_bridge.find_connected_devices", connected):
+            devices = asyncio.run(discover())
+        self.assertEqual([(name, address) for name, address, _, _ in devices], [
+            ("KW36_DOBLE", "00:60:37:33:AE:DB"), ("ESP32_DOBLE", "11:22:33:44:55:66"),
+        ])
+
+    def test_selection_connects_only_chosen_device(self):
+        devices = [
+            ("KW36_DOBLE", "AA", "/kw", {"AddressType": "public"}),
+            ("ESP32_DOBLE", "BB", "/esp", {"AddressType": "random"}),
+        ]
+        bridge = Mock()
+        with patch("linux.ble_bridge.discover_with_timeout", new_callable=AsyncMock, return_value=devices), \
+                patch("linux.ble_bridge.ensure_bonded", new_callable=AsyncMock) as bond, \
+                patch("linux.ble_bridge.connect_bridge", return_value=bridge) as connect, \
+                patch("sys.stdin", io.StringIO("SELECT 1\n")), \
+                patch("sys.stdout", new_callable=io.StringIO) as output:
+            main()
+        bond.assert_not_awaited()
+        connect.assert_called_once_with(("BB", 2))
+        self.assertIn('["ESP32_DOBLE", "BB"]', output.getvalue())
+        self.assertIn("READY ESP32_DOBLE", output.getvalue())
+        bridge.close.assert_called_once()
+
+    def test_single_device_connects_without_selection(self):
+        devices = [("KW36_DOBLE", "BB", "/kw", {})]
+        with patch("linux.ble_bridge.discover_with_timeout", new_callable=AsyncMock, return_value=devices), \
+                patch("linux.ble_bridge.ensure_bonded", new_callable=AsyncMock) as bond, \
+                patch("linux.ble_bridge.connect_bridge", return_value=Mock()) as connect, \
+                patch("sys.stdin", io.StringIO()), patch("sys.stdout", new_callable=io.StringIO) as output:
+            main()
+        bond.assert_awaited_once_with("/kw", {})
+        connect.assert_called_once_with(("BB", 1))
+        self.assertEqual(output.getvalue(), "READY KW36_DOBLE\n")
+
+    def test_invalid_selection_fails_without_connecting(self):
+        devices = [("KW36_DOBLE", "AA", "/kw", {}), ("ESP32_DOBLE", "BB", "/esp", {})]
+        with patch("linux.ble_bridge.discover_with_timeout", new_callable=AsyncMock, return_value=devices), \
+                patch("linux.ble_bridge.connect_bridge") as connect, \
+                patch("sys.stdin", io.StringIO("SELECT 2\n")), patch("sys.stdout", new_callable=io.StringIO):
+            with self.assertRaisesRegex(ValueError, "Invalid tester selection"):
+                main()
+        connect.assert_not_called()
 
     def test_discovery_startup_timeout(self):
         async def wait_forever():
@@ -40,6 +88,14 @@ class LinuxBridgeTests(unittest.TestCase):
                 patch("linux.ble_bridge.DISCOVERY_TIMEOUT", 0.001):
             with self.assertRaisesRegex(TimeoutError, "initializing Bluetooth discovery"):
                 asyncio.run(discover_with_timeout())
+
+    def test_discovery_reports_no_matching_testers(self):
+        fake_bleak = Mock()
+        fake_bleak.BleakScanner.discover = AsyncMock(return_value={})
+        with patch.dict("sys.modules", {"bleak": fake_bleak}), \
+                patch("linux.ble_bridge.find_connected_devices", new_callable=AsyncMock, return_value=[]):
+            with self.assertRaisesRegex(TimeoutError, "KW36_DOBLE or ESP32_DOBLE"):
+                asyncio.run(discover())
 
     def test_le_credit_based_socket_mode(self):
         channel = Mock()
@@ -90,11 +146,13 @@ class LinuxBridgeTests(unittest.TestCase):
 
     def test_idle_read_reconnects_and_retries_once(self):
         stale = Mock()
+        stale.target = ("AA", 2)
         stale.request.side_effect = ChannelSendError("stale socket")
         recovered = Mock()
         recovered.request.return_value = "OK 5A9B"
-        with patch("linux.ble_bridge.connect_bridge", return_value=recovered):
+        with patch("linux.ble_bridge.connect_bridge", return_value=recovered) as connect:
             bridge, response = request_with_reconnect(stale, 7, b"\x1a\x9b")
+        connect.assert_called_once_with(("AA", 2))
         self.assertIs(bridge, recovered)
         self.assertEqual(response, "OK 5A9B")
         stale.close.assert_called_once_with()
@@ -104,6 +162,7 @@ class LinuxBridgeTests(unittest.TestCase):
         channel = Mock()
         channel.settimeout.side_effect = OSError(103, "Software caused connection abort")
         stale = Bridge(channel)
+        stale.target = ("AA", 1)
         recovered = Mock()
         recovered.request.return_value = "OK 5A9B"
         with patch("linux.ble_bridge.connect_bridge", return_value=recovered):

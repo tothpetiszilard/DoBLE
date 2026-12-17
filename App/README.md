@@ -1,8 +1,8 @@
 # DoBLE Diagnostic Tester
 
 The Tkinter GUI runs on macOS, Windows, and Linux with Python 3 and Tk installed.
-Live BLE uses macOS CoreBluetooth or Linux BlueZ with Bleak; no firmware change
-is needed if the KW36 already supports DoBLE KWP diagnostics. The original Mac
+Live BLE uses macOS CoreBluetooth or Linux BlueZ with Bleak and supports
+`KW36_DOBLE` and `ESP32_DOBLE` testers. The original Mac
 tester remains available. Quit it before connecting with this tester.
 
 From the repository root, build and run on macOS with the Xcode command line
@@ -13,8 +13,10 @@ sh App/macos/build.sh
 python3 App/tester.py
 ```
 
-Allow Bluetooth access if prompted. The helper connects to the first
-`KW36_DOBLE` it finds. Choose an ECU preset or type a hexadecimal ECU address,
+Allow Bluetooth access if prompted. The app scans for five seconds and connects
+automatically if it finds one tester. If it finds multiple testers, select one
+by number; their Bluetooth identifiers distinguish devices with the same name.
+Choose an ECU preset or type a hexadecimal ECU address,
 then click **Read ECU ID**. The app shows printable ASCII and uses a dot for
 nonprintable bytes. Select one or more measurement blocks and click **Start
 live polling**. Blocks are polled in order with one request in flight.
@@ -31,8 +33,7 @@ python App/tester.py
 ```
 
 The BlueZ service and a powered-on Bluetooth adapter must also be available.
-The KW36 accepts one connected BLE client at a time; close other BLE tools or
-testers before connecting.
+Close other BLE tools or testers before connecting.
 
 To record measurements, click **Start CSV logging...**, choose a new or
 existing DoBLE CSV file, and start live polling. The tester appends one row per
@@ -108,9 +109,11 @@ python3 -m unittest discover -s App
 ```
 
 The platform helpers own the BLE handshake, L2CAP framing, and timeouts. Their
-line-oriented standard I/O interface reports `READY`, then accepts an ECU
+line-oriented standard I/O interface reports `DEVICES <JSON list>` when multiple
+testers are found and accepts `SELECT <zero-based index>`, then reports
+`READY <device name>` and accepts an ECU
 address followed by the request bytes in space-separated hex. It supports
 identification (`1A 9B`, `1A 91`, plus `1A 9A` on `1F`), local-identifier reads (`21 xx`), DTC
 reading (`18 02 FF 00`), and bench-only clearing (`14 FF 00`, reply `54 FF 00`).
-Replies are `OK <hex KWP reply>` or `STATUS <decimal KW36 status>`; a
+Replies are `OK <hex KWP reply>` or `STATUS <decimal DoBLE status>`; a
 transport or protocol error emits `ERR <message>` and exits.
