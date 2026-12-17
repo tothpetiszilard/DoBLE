@@ -10,13 +10,29 @@ from unittest.mock import Mock, patch
 from labels import decode_coding, find_label_file, load_labels
 
 from tester import (
-    CLEAR_DTCS, READ_DTCS, Tester, ascii_id, block_fields, decode_field, dtc_records,
-    gateway_coding, hardware_part_number, positive_data, reply_data, vw_identity_details,
+    CLEAR_DTCS, DEFAULT_MODULES, GATEWAY_INSTALLATION, READ_DTCS, Tester,
+    ascii_id, block_fields, decode_field, dtc_records,
+    gateway_coding, hardware_part_number, installation_modules, module_choices,
+    positive_data, reply_data, vw_identity_details,
 )
 
 
 OLDER_CLUSTER_ID = bytes.fromhex("5A9B385030393230393330462020B031313003000FA3087971BD38DD"
                                  "4B4F4D4249494E5354522E2056444F2048323520")
+GATEWAY_LIST = bytes.fromhex(
+    "DD 01 01 00 11 11 15 00 00 02 02 00 00 03 03 00 05 53 19 00 00"
+    " 04 13 00 01 44 09 00 05 15 05 00 05 55 06 00 00 22 0A 00 05"
+    " 13 0B 00 00 14 0C 00 00 4C 08 00 00 10 1D 00 00 32 18 00 00"
+    " 17 07 06 01 25 14 06 01 09 20 02 05 46 21 02 05 42 22 02 01"
+    " 52 23 02 01 62 24 02 01 72 25 02 01 36 26 02 00 65 29 02 00"
+    " 16 2A 02 05 08 2C 02 01 76 2D 02 00 7D 2E 02 00 26 30 02 00"
+    " 69 43 02 01 06 35 02 00 3D 3A 02 00 6D 34 02 00 63 46 02 00"
+    " 73 47 02 00 47 53 04 01 75 55 04 00 37 5B 04 01 57 57 04 00"
+    " 0F 4F 04 00 56 52 04 01 77 5A 04 01 18 2F 04 00 1C 40 04 00"
+    " 5D 4B 04 00 6C 49 04 00 59 41 04 00 4F 28 18 00 19 1F 1A 05"
+    " 3C 1C 00 00 5C 1A 00 00 2E 54 04 00 7F 4E 04 00 20 16 00 00"
+    " 04 00 F1 02 FF"
+)
 
 
 class LabelTests(unittest.TestCase):
@@ -83,6 +99,24 @@ class LabelTests(unittest.TestCase):
 
 
 class ReplyTests(unittest.TestCase):
+    def test_gateway_installation_capture_uses_coded_tp2_addresses(self):
+        self.assertEqual(set(DEFAULT_MODULES),
+                         {(GATEWAY_LIST[i + 1], GATEWAY_LIST[i]) for i in range(1, GATEWAY_LIST[0], 4)})
+        choices = module_choices(installation_modules(GATEWAY_LIST))
+        self.assertEqual(len(choices), 22)
+        self.assertEqual(choices["0A - AWD"], 0x0A)
+        self.assertEqual(choices["09 - Steering Assist"], 0x09)
+        self.assertEqual(choices["1F - CAN Gateway"], 0x1F)
+        self.assertNotIn("02 - Auto Trans", choices)
+        self.assertNotIn("00 - Steering Angle", choices)
+
+    def test_gateway_installation_rejects_incomplete_response(self):
+        self.assertEqual(installation_modules(b"\x01\xff"), [])
+        for data in (b"", GATEWAY_LIST[:-1], GATEWAY_LIST[:-5], b"\x02\x00\xff",
+                     GATEWAY_LIST[:-5] + b"\x08\x00\xff"):
+            with self.subTest(data=data), self.assertRaises(ValueError):
+                installation_modules(data)
+
     def test_gateway_rejects_inconsistent_coding_records(self):
         data = bytes.fromhex("0181C8F6303930313932100AE9827F46500602F102FF")
         for invalid in (data[:-1], data[:11] + b"\x09" + data[12:], data[:-1] + b"\x00"):
@@ -171,6 +205,7 @@ class DeviceSelectionTests(unittest.TestCase):
         tester = Tester.__new__(Tester)
         tester.root = Mock()
         tester.demo = False
+        tester.gateway_list_loaded = False
         tester.bridge = Mock()
         tester.bridge.events = queue.SimpleQueue()
         tester.status = Mock()
@@ -216,7 +251,10 @@ class DemoGUI(unittest.TestCase):
         with patch.object(tester.bridge, "send", wraps=tester.bridge.send) as send:
             tester.read_id()
             tester.read_events()
-            send.assert_called_with(0x1F, 0x1A, 0x9A)
+            self.assertEqual(send.call_args_list[-2].args, (0x1F, 0x1A, 0x9A))
+            send.assert_called_with(0x1F, 0x1A, 0x9F)
+        self.assertIn("1F - CAN Gateway", tester.ecu_box.cget("values"))
+        self.assertNotIn("02 - Auto Trans", tester.ecu_box.cget("values"))
         self.assertEqual(tester.coding, "E9827F46500602F102")
         self.assertEqual(tester.id_details.get(), "SW: 1K0907530P  Rev: 0192  WSC: 12345 123 12345")
         self.assertEqual((tester.software_id.get(), tester.revision_id.get(), tester.workshop.get()),
@@ -226,10 +264,79 @@ class DemoGUI(unittest.TestCase):
         with patch.object(tester.bridge, "send"):
             tester.read_events()
         tester.finish_read("OK", "7F 1A 12")
+        tester.read_events()
         self.assertFalse(tester.coding)
         self.assertIn("SW: 1K0907530P", tester.id_details.get())
         self.assertIn("unavailable", tester.id_details.get())
         self.assertIn("0x12", tester.status.get())
+
+    def test_gateway_list_survives_switches_failures_and_unexpected_disconnect(self):
+        try:
+            root = tk.Tk()
+        except tk.TclError as error:
+            self.skipTest(f"No Tk display: {error}")
+        root.withdraw()
+        tester = Tester(root, demo=True)
+        self.addCleanup(tester.exit)
+        tester.ecu.set("1F - CAN Gateway")
+        tester.reset_blocks()
+        tester.toggle_connection()
+        tester.read_events()
+        tester.read_id()
+        tester.read_events()
+        self.assertNotIn("02 - Auto Trans", tester.ecu_box.cget("values"))
+        with patch.object(tester.bridge, "send") as send:
+            tester.send(*GATEWAY_INSTALLATION)
+            tester.finish_read("OK", "5A 9F " + GATEWAY_LIST.hex(" "))
+            choices = tester.ecu_box.cget("values")
+            tester.ecu.set("0A - AWD")
+            tester.reset_blocks()
+            tester.read_id()
+            send.assert_called_with(0x0A, 0x1A, 0x9B)
+            tester.finish_read("OK", "5A 9B 44 45 4D 4F")
+            self.assertEqual(tester.ecu_box.cget("values"), choices)
+            tester.read_id()
+            tester.finish_read("OK", "7F 1A 12")
+            self.assertEqual(tester.ecu_box.cget("values"), choices)
+        tester.ecu.set("1F - CAN Gateway")
+        with patch.object(tester.bridge, "send"):
+            tester.read_id()
+            tester.finish_read("OK", "7F 1A 12")
+        self.assertEqual(tester.ecu_box.cget("values"), choices)
+        tester.read_id()
+        with patch.object(tester.bridge, "send"):
+            tester.read_events()
+            tester.finish_read("OK", "7F 1A 12")
+            tester.finish_read("OK", "5A 9F 05 01")
+        self.assertEqual(tester.ecu_box.cget("values"), choices)
+        self.assertIn("Invalid gateway", tester.status.get())
+        self.assertIn("previous list retained", tester.status.get())
+        tester.disconnect("BLE connection lost")
+        self.assertEqual(tester.ecu_box.cget("values"), choices)
+        self.assertIn("reconnect to the same vehicle", tester.status.get())
+        tester.toggle_connection()
+        tester.read_events()
+        self.assertEqual(tester.ecu_box.cget("values"), choices)
+        self.assertIn("retained from previous connection", tester.status.get())
+        tester.toggle_connection()
+        self.assertIn("02 - Auto Trans", tester.ecu_box.cget("values"))
+
+    def test_gateway_list_failure_without_previous_read_keeps_defaults(self):
+        try:
+            root = tk.Tk()
+        except tk.TclError as error:
+            self.skipTest(f"No Tk display: {error}")
+        root.withdraw()
+        tester = Tester(root, demo=True)
+        self.addCleanup(tester.exit)
+        tester.toggle_connection()
+        tester.read_events()
+        tester.ecu.set("1F - CAN Gateway")
+        with patch.object(tester.bridge, "send"):
+            tester.send(*GATEWAY_INSTALLATION)
+            tester.finish_read("OK", "7F 1A 12")
+        self.assertIn("02 - Auto Trans", tester.ecu_box.cget("values"))
+        self.assertIn("using default list", tester.status.get())
 
     def test_identification_switches_labels_without_leaking_manual_override(self):
         try:
@@ -381,6 +488,11 @@ class DemoGUI(unittest.TestCase):
         with patch("tester.messagebox.askyesno", return_value=False):
             tester.clear_dtcs()
         self.assertIsNone(tester.pending)
+        tester.ecu.set("03 - ABS Brakes")
+        with patch("tester.messagebox.askyesno") as confirm:
+            tester.clear_dtcs()
+            confirm.assert_not_called()
+        tester.ecu.set("07 - Instrument cluster")
         with patch.object(tester, "show_dtcs") as report:
             self.assertTrue(tester.send(*READ_DTCS))
             tester.read_events()

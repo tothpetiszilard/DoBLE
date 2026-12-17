@@ -16,6 +16,7 @@ from labels import decode_coding, find_label_file, load_labels
 
 IDENTIFICATION = (0x1A, 0x9B)
 GATEWAY_CODING = (0x1A, 0x9A)
+GATEWAY_INSTALLATION = (0x1A, 0x9F)
 HARDWARE_ID = (0x1A, 0x91)
 READ_DTCS = (0x18, 0x02, 0xFF, 0x00)
 CLEAR_DTCS = (0x14, 0xFF, 0x00)
@@ -26,6 +27,34 @@ ECUS = {
     "01 - Engine": (0x01, (1, 7, 29, 62, 67, 74)),
     "07 - Instrument cluster": (0x07, (1, 3, 26)),
 }
+WORKSHOP_NAMES = {
+    0x01: "Engine", 0x02: "Auto Trans", 0x03: "ABS Brakes", 0x04: "Steering Angle",
+    0x06: "Seat Mem. Pass.", 0x08: "Auto HVAC", 0x09: "Central Elect.",
+    0x0F: "Digital Radio", 0x10: "Park/Steer Assist", 0x11: "Engine II",
+    0x13: "Auto Dist. Reg.", 0x14: "Susp. Elect.", 0x15: "Airbags",
+    0x16: "Steering wheel", 0x17: "Instrument cluster", 0x18: "Aux. Heat",
+    0x19: "CAN Gateway", 0x22: "AWD", 0x25: "Immobilizer", 0x26: "Auto Roof",
+    0x36: "Seat Mem. Drvr", 0x37: "Navigation", 0x3C: "Lane Change",
+    0x42: "Door Elect, Driver", 0x44: "Steering Assist", 0x46: "Central Conv.",
+    0x47: "Sound System", 0x52: "Door Elect, Pass.", 0x53: "Parking Brake",
+    0x55: "Headlight Range", 0x56: "Radio", 0x57: "TV Tuner",
+    0x61: "Battery Regul.", 0x65: "Tire Pressure", 0x69: "Trailer",
+    0x75: "Telematics", 0x76: "Park Assist", 0x77: "Telephone",
+}
+# Default TP2/workshop mappings observed in the A3 gateway capture.
+DEFAULT_MODULES = (
+    (0x01, 0x01), (0x15, 0x11), (0x02, 0x02), (0x03, 0x03), (0x19, 0x53),
+    (0x13, 0x04), (0x09, 0x44), (0x05, 0x15), (0x06, 0x55), (0x0A, 0x22),
+    (0x0B, 0x13), (0x0C, 0x14), (0x08, 0x4C), (0x1D, 0x10), (0x18, 0x32),
+    (0x07, 0x17), (0x14, 0x25), (0x20, 0x09), (0x21, 0x46), (0x22, 0x42),
+    (0x23, 0x52), (0x24, 0x62), (0x25, 0x72), (0x26, 0x36), (0x29, 0x65),
+    (0x2A, 0x16), (0x2C, 0x08), (0x2D, 0x76), (0x2E, 0x7D), (0x30, 0x26),
+    (0x43, 0x69), (0x35, 0x06), (0x3A, 0x3D), (0x34, 0x6D), (0x46, 0x63),
+    (0x47, 0x73), (0x53, 0x47), (0x55, 0x75), (0x5B, 0x37), (0x57, 0x57),
+    (0x4F, 0x0F), (0x52, 0x56), (0x5A, 0x77), (0x2F, 0x18), (0x40, 0x1C),
+    (0x4B, 0x5D), (0x49, 0x6C), (0x41, 0x59), (0x28, 0x4F), (0x1F, 0x19),
+    (0x1C, 0x3C), (0x1A, 0x5C), (0x54, 0x2E), (0x4E, 0x7F), (0x16, 0x20),
+)
 STATUSES = {
     1: "Invalid request",
     2: "Diagnostic stack busy",
@@ -49,6 +78,34 @@ def reply_data(payload, service, parameter):
     if len(data) < 2 or data[0] != parameter:
         raise ValueError("Unexpected ECU reply")
     return data[1:]
+
+
+def module_choices(modules):
+    return {
+        f"{tp2:02X} - {WORKSHOP_NAMES.get(address, f'Address {address:02X}')}": tp2
+        for tp2, address in sorted(modules)
+    }
+
+
+def installation_modules(data):
+    # The first length includes itself; remaining fields are length-prefixed and end in FF.
+    if not data or data[0] < 1 or (data[0] - 1) % 4 or data[0] >= len(data):
+        raise ValueError("Invalid gateway installation-list length")
+    end = data[0]
+    offset = end
+    while offset < len(data) and data[offset] != 0xFF:
+        size = data[offset]
+        if size < 1 or offset + size >= len(data):
+            raise ValueError("Invalid gateway installation-list trailer")
+        offset += size
+    if offset != len(data) - 1 or data[offset] != 0xFF:
+        raise ValueError("Invalid gateway installation-list terminator")
+    modules = []
+    for offset in range(1, end, 4):
+        address, tp2, _bus, status = data[offset:offset + 4]
+        if status & 1:
+            modules.append((tp2, address))
+    return modules
 
 
 def ascii_id(data):
@@ -291,6 +348,8 @@ class DemoBridge:
             response = "5A9B314B3039303735333050202030313932100000000181C8F630394A3533335F5F476174657761792020207F005020"
         elif ecu == 0x1F and request == GATEWAY_CODING:
             response = "5A9A0181C8F6303930313932100AE9827F46500602F102FF"
+        elif ecu == 0x1F and request == GATEWAY_INSTALLATION:
+            response = "5A9F11010100110303000517070601191F1A05FF"
         else:
             service, parameter = request
             if request == IDENTIFICATION:
@@ -329,8 +388,11 @@ class Tester:
         self.id_note = tk.StringVar()
         self.coding = self.coding_ecu = ""
         self.gateway_revision = None
+        self.gateway_coding_error = ""
         self.hardware_id = tk.StringVar()
         self.ecu = tk.StringVar(value="07 - Instrument cluster")
+        self.ecu_choices = module_choices(DEFAULT_MODULES)
+        self.gateway_list_loaded = False
         root.title("DoBLE Diagnostic Tester" + (" - DEMO" if demo else " - BENCH" if bench else ""))
         root.minsize(820, 500)
         frame = ttk.Frame(root, padding=12)
@@ -340,7 +402,7 @@ class Tester:
         self.connect_button = ttk.Button(top, text="Connect", command=self.toggle_connection)
         self.connect_button.pack(side="left")
         ttk.Label(top, text="ECU (preset or hex address):").pack(side="left", padx=(12, 4))
-        self.ecu_box = ttk.Combobox(top, textvariable=self.ecu, values=list(ECUS), width=23)
+        self.ecu_box = ttk.Combobox(top, textvariable=self.ecu, values=list(self.ecu_choices), width=23)
         self.ecu_box.pack(side="left")
         self.ecu_box.bind("<<ComboboxSelected>>", self.reset_blocks)
         self.ecu_box.bind("<Return>", self.reset_blocks)
@@ -476,6 +538,7 @@ class Tester:
 
     def reset_identity(self):
         self.gateway_revision = None
+        self.gateway_coding_error = ""
         self.identity.set("Not read")
         self.id_details.set("")
         self.software_id.set("")
@@ -712,7 +775,7 @@ class Tester:
 
     def toggle_connection(self):
         if self.bridge:
-            self.disconnect("Disconnected")
+            self.disconnect("Disconnected", reset_ecus=True)
             return
         if not self.demo and sys.platform not in ("darwin", "linux"):
             self.status.set("Live BLE is supported on macOS and Linux. Relaunch with --demo on this platform.")
@@ -728,7 +791,7 @@ class Tester:
             self.status.set("Searching for DoBLE testers..." if not self.demo else "Starting demo...")
         self.update_controls()
 
-    def disconnect(self, message):
+    def disconnect(self, message, *, reset_ecus=False):
         self.cancel_poll_timer()
         if self.verifying_clear:
             message = f"Clear acknowledged; readback failed: {message}"
@@ -739,6 +802,11 @@ class Tester:
             self.bridge.close()
         self.bridge = self.pending = None
         self.ready = self.polling = False
+        if reset_ecus:
+            self.set_ecu_choices(DEFAULT_MODULES)
+            self.gateway_list_loaded = False
+        elif self.gateway_list_loaded:
+            message += " Gateway ECU list retained; reconnect to the same vehicle."
         if self.log_file:
             self.stop_logging("CSV logging stopped on disconnect.")
         self.reset_identity()
@@ -751,6 +819,7 @@ class Tester:
     def read_id(self):
         if self.send(*IDENTIFICATION):
             self.gateway_revision = None
+            self.gateway_coding_error = ""
             self.identity.set("Reading...")
             self.id_details.set("")
             self.software_id.set("")
@@ -764,7 +833,7 @@ class Tester:
             self.hardware_id.set("Reading hardware part number...")
 
     def clear_dtcs(self):
-        if not self.bench or self.ecu.get().strip() not in ("01", "07", *ECUS):
+        if not self.bench or self.ecu.get().strip() not in ("01", "07", "01 - Engine", "07 - Instrument cluster"):
             self.status.set("DTC clearing is only available for bench ECU 01 or 07.")
             return
         if messagebox.askyesno(
@@ -782,7 +851,8 @@ class Tester:
             return False
         text = self.ecu.get().strip()
         try:
-            ecu = ECUS[text][0] if text in ECUS else int(text, 16)
+            address, separator, label = text.partition(" - ")
+            ecu = int(address if separator and label and len(address) == 2 else text, 16)
             if not 0 <= ecu <= 255:
                 raise ValueError
         except ValueError:
@@ -815,6 +885,14 @@ class Tester:
             }[service])
         self.update_controls()
         return True
+
+    def set_ecu_choices(self, modules):
+        self.ecu_choices = module_choices(modules)
+        self.ecu_box.configure(values=list(self.ecu_choices))
+
+    def read_gateway_installation(self):
+        if self.send(*GATEWAY_INSTALLATION):
+            self.status.set("Reading gateway installation list...")
 
     def toggle_polling(self):
         self.polling = not self.polling
@@ -875,8 +953,10 @@ class Tester:
                     self.disconnect(f"BLE device selection failed: {error}")
             elif kind == "READY":
                 self.ready = True
-                self.status.set("Demo mode (simulated data)" if self.demo else
-                                f"{value or 'DoBLE tester'} connected.")
+                message = "Demo mode (simulated data)" if self.demo else f"{value or 'DoBLE tester'} connected."
+                if self.gateway_list_loaded:
+                    message += " Gateway ECU list retained from previous connection."
+                self.status.set(message)
             elif kind in ("ERR", "CLOSED"):
                 self.disconnect(value)
             elif kind in ("OK", "STATUS") and self.pending:
@@ -916,7 +996,14 @@ class Tester:
                 self.workshop.set(shop[5:])
                 self.id_note.set("")
                 self.set_coding(coding)
-                self.status.set("Gateway long coding and WSC received.")
+                self.read_gateway_installation()
+            elif request == GATEWAY_INSTALLATION:
+                modules = installation_modules(reply_data(payload, service, parameter))
+                self.set_ecu_choices(modules)
+                self.gateway_list_loaded = True
+                self.status.set(f"Gateway installation list received: {len(modules)} coded ECU(s)."
+                                + (f" Long coding and WSC unavailable: {self.gateway_coding_error}"
+                                   if self.gateway_coding_error else ""))
             elif request == IDENTIFICATION:
                 data = reply_data(payload, service, parameter)
                 self.identity.set(ascii_id(data))
@@ -948,6 +1035,8 @@ class Tester:
                     self.id_note.set("Reading gateway coding and WSC...")
                     if self.send(*GATEWAY_CODING):
                         self.status.set("Reading gateway long coding and WSC...")
+                elif self.last_ecu == 0x1F:
+                    self.read_gateway_installation()
             else:
                 data = reply_data(payload, service, parameter)
                 self.payloads[str(parameter)] = data
@@ -969,6 +1058,7 @@ class Tester:
                 self.set_coding("")
                 self.id_details.set(f"{self.id_details.get()}  (long coding and WSC unavailable)")
                 self.id_note.set("Long coding and WSC unavailable.")
+                self.gateway_coding_error = str(error)
             elif request == READ_DTCS:
                 self.clear_dtc_results(f"DTC read failed: {error}")
             elif service == 0x21:
@@ -978,8 +1068,13 @@ class Tester:
                 self.status.set(f"Clear acknowledged; readback failed: {error}")
             elif request == CLEAR_DTCS:
                 self.status.set(f"Clear not confirmed: {error}")
+            elif request == GATEWAY_INSTALLATION:
+                choices = "previous list retained" if self.gateway_list_loaded else "using default list"
+                self.status.set(f"Gateway installation list unavailable: {error} ({choices}).")
             else:
                 self.status.set(str(error))
+            if request == GATEWAY_CODING:
+                self.read_gateway_installation()
         if self.polling:
             self.poll_timer = self.root.after(350, self.poll_next)
 

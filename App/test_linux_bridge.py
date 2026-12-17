@@ -108,9 +108,10 @@ class LinuxBridgeTests(unittest.TestCase):
         self.assertEqual(parse_request("07 1A 9B", False), (7, b"\x1a\x9b"))
         self.assertEqual(parse_request("07 21 01", False), (7, b"\x21\x01"))
         self.assertEqual(parse_request("1F 1A 9A", False), (31, b"\x1a\x9a"))
+        self.assertEqual(parse_request("1F 1A 9F", False), (31, b"\x1a\x9f"))
         self.assertEqual(parse_request("07 14 FF 00", True), (7, b"\x14\xff\x00"))
         for line, bench in (("07 14 FF 00", False), ("1F 14 FF 00", True),
-                            ("07 1A 9A", True), ("07 00 01", True),
+                            ("07 1A 9A", True), ("07 1A 9F", True), ("07 00 01", True),
                             ("07 -1 01", True), ("07 100 01", True)):
             with self.subTest(line=line), self.assertRaises(ValueError):
                 parse_request(line, bench)

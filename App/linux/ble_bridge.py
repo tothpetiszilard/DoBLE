@@ -28,7 +28,7 @@ def parse_request(line, bench):
     ecu, request = data[0], data[1:]
     allowed = (len(request) == 2 and request[0] == 0x21) or request in (
         b"\x1a\x9b", b"\x1a\x91", b"\x18\x02\xff\x00",
-    ) or (ecu == 0x1F and request == b"\x1a\x9a")
+    ) or (ecu == 0x1F and request in (b"\x1a\x9a", b"\x1a\x9f"))
     allowed = allowed or (bench and ecu in (0x01, 0x07) and request == b"\x14\xff\x00")
     if not allowed:
         raise ValueError("Unsupported diagnostic request. DTC clearing requires bench mode and ECU 01 or 07.")

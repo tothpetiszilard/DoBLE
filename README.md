@@ -31,7 +31,7 @@ python3 build_kw36_flash_image.py
 The script rebuilds both projects and creates `build/kw36_doble_tester_merged.bin`.
 The raw binary starts at flash address `0x00000000`, with the bootloader in
 `0x00000000-0x00001FFF` and the application starting at `0x00002000`. Flash this
-single file at address `0x00000000` using your KW36 programming tool.
+single file at address `0x00000000` using your KW36 programming tool (or just drag and drop into the USB drive KW36-FRDM creates for you and wait).
 
 The default bootloader project is
 `/~/Documents/MCUXpressoIDE_25.6.136/workspace/frdmkw36_wireless_examples_framework_bootloader_otap_bm`.

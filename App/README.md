@@ -63,8 +63,16 @@ to inspect hex and binary values without an LBL. The plaintext `1K-19.lbl`
 is a redirect index: it confirms the nine-byte format for this part and
 points to `1K0-907-530-V3.clb`, but contains no bit descriptions. The tester
 does not read encrypted CLB files or display named long-coding options.
-Demo mode replays the gateway identification capture at `1F`; live gateway
-operation has not been verified.
+After a gateway ID read, the tester also requests its `1A 9F` installation list.
+The selector then shows coded modules using the TP2 IDs supplied by the gateway;
+these reflect gateway coding, not a live presence check. Unknown workshop
+addresses are shown as `Address XX`. If the read fails or the reply is malformed,
+the last successful list is retained, or the A3-capture-based default is used
+if no list has been read. An unexpected disconnect retains the list for
+reconnecting to the same vehicle; an intentional disconnect restores the defaults.
+Manual TP2 address entry remains available. Demo mode simulates the list and
+replays the gateway identification capture at `1F`; live gateway operation
+has not been verified.
 
 On the **Error codes** tab, **Read DTCs** shows the stored codes and their status bytes in hex. Save the
 results before clearing. For bench ECUs `01` and `07`, launch with `--bench` to
@@ -114,7 +122,7 @@ line-oriented standard I/O interface reports `DEVICES <JSON list>` when multiple
 testers are found and accepts `SELECT <zero-based index>`, then reports
 `READY <device name>` and accepts an ECU
 address followed by the request bytes in space-separated hex. It supports
-identification (`1A 9B`, `1A 91`, plus `1A 9A` on `1F`), local-identifier reads (`21 xx`), DTC
+identification (`1A 9B`, `1A 91`, plus `1A 9A` and `1A 9F` on `1F`), local-identifier reads (`21 xx`), DTC
 reading (`18 02 FF 00`), and bench-only clearing (`14 FF 00`, reply `54 FF 00`).
 Replies are `OK <hex KWP reply>` or `STATUS <decimal DoBLE status>`; a
 transport or protocol error emits `ERR <message>` and exits.
