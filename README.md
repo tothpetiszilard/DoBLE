@@ -49,8 +49,8 @@ transport; no KW36 or ECU is needed.
 
 ```sh
 mkdir -p build
-cc -std=c99 -Wall -Wextra -Werror -I Tester/KW36/source \
-  Tester/KW36/source/kwp.c Tester/KW36/tests/kwp_response_pending_test.c \
+cc -std=c99 -Wall -Wextra -Werror -I Firmware/KW36/source \
+  Firmware/KW36/source/kwp.c Firmware/KW36/tests/kwp_response_pending_test.c \
   -o build/kwp_response_pending_test
 build/kwp_response_pending_test
 ```

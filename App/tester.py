@@ -117,8 +117,8 @@ def vw_software_id(data):
         return None
     part = data[:12].strip()
     revision = data[12:16]
-    if part.startswith(b"8P0920") and 0xB0 <= revision[0] <= 0xB9:
-        # Older 8P clusters can set the high bit on the first revision digit.
+    if 0xB0 <= revision[0] <= 0xB9:
+        # VAG modules can set the high bit on the first revision digit.
         revision = bytes((revision[0] & 0x7F,)) + revision[1:]
     if len(part) >= 9 and part.isalnum() and revision.isdigit():
         return part.decode("ascii").upper(), revision.decode("ascii")

@@ -24,7 +24,6 @@ typedef enum
     KWP_CONNECT = 0,
     KWP_INIT = 1,
     KWP_SESSION = 0x10U,
-    KWP_ECUID = 0x1AU,
     KWP_REQUEST = 0x80U,
     KWP_READY = 0x81U,
     KWP_CLOSE = 0xFFU
@@ -49,7 +48,6 @@ static uint8_t connectBackoff = 0U;
 static uint16_t kwpTimeout = 0U;
 
 static void Kwp_StartSession(uint8_t sessionId);
-static void Kwp_ReadEcuId(uint8_t idOption);
 static void Kwp_SendRequest(void);
 
 Kwp_ReturnType Kwp_Init(void)
@@ -244,10 +242,6 @@ void Kwp_Process(void)
                 break;
 
             case KWP_SESSION:
-                Kwp_ReadEcuId(0x9BU);
-                break;
-
-            case KWP_ECUID:
                 diagStage = KWP_READY;
                 break;
 
@@ -357,7 +351,20 @@ void Kwp_Receive(uint8_t *dataPtr, uint16_t len)
 
     if (diagStage == KWP_REQUEST)
     {
-        /* Pass any final reply, including negative responses, to the requester */
+        if (dataPtr[2] == (uint8_t)(KWP_SID_POSRESP + expectedSid))
+        {
+            if ((expectedSid == KWP_SID_RECUID) &&
+                ((msgLen < 2U) || (dataPtr[3] != reqBuffer[KWP_HEADER_LEN + 1U])))
+            {
+                return;
+            }
+        }
+        else if (!((dataPtr[2] == KWP_SID_NEGRESP) && (msgLen >= 3U) &&
+                   (dataPtr[3] == expectedSid)))
+        {
+            return;
+        }
+
         for (uint16_t i = 0U; i < msgLen; i++)
         {
             respBuffer[i] = dataPtr[KWP_HEADER_LEN + i];
@@ -370,6 +377,10 @@ void Kwp_Receive(uint8_t *dataPtr, uint16_t len)
     else if (dataPtr[2] == (uint8_t)(KWP_SID_POSRESP + expectedSid))
     {
         commandStatus = KWP_IDLE;
+        if (diagStage == KWP_SESSION)
+        {
+            diagStage = KWP_REQUEST;
+        }
     }
     else
     {
@@ -418,17 +429,6 @@ static void Kwp_StartSession(uint8_t sessionId)
     {
         commandStatus = KWP_INPROGRESS;
         diagStage = KWP_SESSION;
-    }
-}
-
-static void Kwp_ReadEcuId(uint8_t idOption)
-{
-    uint8_t msg[4] = {0x00U, 0x02U, KWP_SID_RECUID, idOption};
-
-    if (KWP_TP_OK == Kwp_SendTp(msg))
-    {
-        commandStatus = KWP_INPROGRESS;
-        diagStage = KWP_ECUID;
     }
 }
 

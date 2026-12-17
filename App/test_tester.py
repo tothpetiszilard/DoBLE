@@ -13,7 +13,7 @@ from tester import (
     CLEAR_DTCS, DEFAULT_MODULES, GATEWAY_INSTALLATION, READ_DTCS, Tester,
     ascii_id, block_fields, decode_field, dtc_records,
     gateway_coding, hardware_part_number, installation_modules, module_choices,
-    positive_data, reply_data, vw_identity_details,
+    positive_data, reply_data, vw_identity_details, vw_software_id,
 )
 
 
@@ -158,6 +158,13 @@ class ReplyTests(unittest.TestCase):
             vw_identity_details(data),
             ("SW: 8P0920930F  Rev: 0110  WSC: 80093 222 69422", "0004003"),
         )
+
+    def test_bcm_revision_flag_does_not_hide_parent_part_number(self):
+        data = bytes.fromhex(
+            "334330393337303439414A20B23230321000000000064622052C426F72646E65747A2D534720202020202048353420"
+        )
+        self.assertEqual(vw_software_id(data), ("3C0937049AJ", "2202"))
+        self.assertIn("SW: 3C0937049AJ  Rev: 2202", vw_identity_details(data)[0])
 
     def test_dtc_report_rejects_truncated_and_negative_responses(self):
         self.assertEqual(dtc_records(positive_data(bytes.fromhex("58 01 AB CD 20"), 0x18)), [(0xABCD, 0x20)])
