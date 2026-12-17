@@ -38,6 +38,7 @@ class LinuxBridgeTests(unittest.TestCase):
         with patch.dict("sys.modules", {"bleak": fake_bleak}), \
                 patch("linux.ble_bridge.find_connected_devices", connected):
             devices = asyncio.run(discover())
+        fake_bleak.BleakScanner.discover.assert_awaited_once_with(timeout=15, return_adv=True)
         self.assertEqual([(name, address) for name, address, _, _ in devices], [
             ("KW36_DOBLE", "00:60:37:33:AE:DB"), ("ESP32_DOBLE", "11:22:33:44:55:66"),
         ])

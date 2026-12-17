@@ -13,7 +13,7 @@ sh App/macos/build.sh
 python3 App/tester.py
 ```
 
-Allow Bluetooth access if prompted. The app scans for five seconds and connects
+Allow Bluetooth access if prompted. The app scans for 15 seconds and connects
 automatically if it finds one tester. If it finds multiple testers, select one
 by number; their Bluetooth identifiers distinguish devices with the same name.
 Choose an ECU preset or type a hexadecimal ECU address,

@@ -170,7 +170,7 @@ private final class BLEBridge: NSObject, CBCentralManagerDelegate, CBPeripheralD
             timeout?.cancel()
             let work = DispatchWorkItem { [weak self] in self?.finishScan() }
             timeout = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: work)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 15, execute: work)
         case .unknown, .resetting: break
         default: fail("Bluetooth is unavailable. Check Bluetooth power and macOS permissions.")
         }
