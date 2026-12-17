@@ -10,8 +10,10 @@ from tkinter import ttk
 from tkinter.scrolledtext import ScrolledText
 
 from tester import (
-    DEFAULT_MODULES, IDENTIFICATION, Tester, ascii_id, module_choices,
-    reply_data, submodule_identification, vw_identity_details, vw_software_id,
+    DEFAULT_MODULES, IDENTIFICATION, Tester, ascii_id,
+    merge_identification_records, module_choices, reply_data,
+    submodule_identification, vw_coding_details, vw_identity_details,
+    vw_software_id,
 )
 
 
@@ -170,9 +172,16 @@ def exchange_report(exchange):
         lines.append(f"  RX {label}: {message.hex(' ').upper()}")
     if exchange.error:
         issues.append(exchange.error)
-    if not exchange.records:
+    records = exchange.records
+    if not records:
         issues.append("No complete ECU identification record received")
-    for number, record in enumerate(exchange.records):
+    elif len(records) > 1:
+        try:
+            records = merge_identification_records(records)
+        except ValueError as error:
+            issues.append(str(error))
+            records = []
+    for number, record in enumerate(records):
         try:
             if number == 0:
                 data = reply_data(record, *IDENTIFICATION)
@@ -180,7 +189,7 @@ def exchange_report(exchange):
                 lines.extend((f"  Parent: {summary}", f"  ASCII: {ascii_id(data)}"))
                 if coding:
                     lines.append(f"  Short coding: {coding}")
-                if vw_software_id(data) is None or not coding:
+                if vw_software_id(data) is None or not vw_coding_details(data).recognized:
                     issues.append(summary)
             else:
                 module = submodule_identification(record, number)

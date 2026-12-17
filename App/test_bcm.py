@@ -9,7 +9,7 @@ from linux.ble_bridge import Bridge
 from tester import IDENTIFICATION, Tester, submodule_identification
 
 
-def captured_records(name, start, end):
+def captured_records(name, start, end, expected=3):
     message = bytearray()
     records = []
     for line in (Path(__file__).parent / "fixtures" / name).read_text().splitlines():
@@ -27,7 +27,7 @@ def captured_records(name, start, end):
             if message[2:] != b"\x5a":
                 records.append(bytes(message))
             message.clear()
-    if message or len(records) != 3:
+    if message or len(records) != expected:
         raise ValueError(f"Incomplete {name} fixture sequence")
     return records
 
@@ -120,6 +120,44 @@ class BcmIdentificationTests(unittest.TestCase):
         channel.recv.return_value = ble_packet(7, parent)
         with self.assertRaisesRegex(ValueError, "Too many"):
             Bridge(channel).request(0x20, bytes(IDENTIFICATION))
+
+    def test_esp_split_identification_merges_without_creating_submodule(self):
+        esp_records = [
+            record[2:] for record in captured_records("ESP.asc", 10.12, 10.60, expected=5)
+            if record[2:] != b"\x7f\x1a\x78"
+        ]
+        self.assertEqual(len(esp_records), 2)
+        stream = ble_packet(7, esp_records[0], ecu=0x03) + ble_packet(0, esp_records[1], ecu=0x03)
+        channel = Mock()
+        channel.recv.side_effect = [stream]
+        result = Bridge(channel).request(0x03, bytes(IDENTIFICATION))
+        kind, _, value = result.partition(" ")
+        self.assertEqual(kind, "IDS")
+        self.assertEqual([bytes.fromhex(item) for item in json.loads(value)], esp_records)
+
+        # A leading 5A continuation without a preceding 5A 9B record must be rejected.
+        bad_channel = Mock()
+        bad_channel.recv.side_effect = [ble_packet(7, esp_records[1], ecu=0x03)]
+        with self.assertRaisesRegex(ValueError, "Incomplete"):
+            Bridge(bad_channel).request(0x03, bytes(IDENTIFICATION))
+
+        try:
+            root = tk.Tk()
+        except tk.TclError as error:
+            self.skipTest(f"No Tk display: {error}")
+        root.withdraw()
+        tester = Tester(root, demo=True)
+        self.addCleanup(tester.exit)
+        tester.ecu.set("03 - ABS Brakes")
+        tester.pending = IDENTIFICATION
+        tester.last_ecu = 0x03
+        tester.finish_read(kind, value)
+        self.assertEqual(tester.software_id.get(), "1K0907379AC")
+        self.assertEqual(tester.revision_id.get(), "0101")
+        self.assertEqual(tester.coding, "0023238")
+        self.assertEqual(tester.workshop.get(), "01324 785 00200")
+        self.assertIn("ESP FRONT MK60", tester.identity.get())
+        self.assertFalse(tester.submodule_list.get_children())
 
     def test_gui_shows_submodules_without_replacing_parent_or_labels(self):
         try:

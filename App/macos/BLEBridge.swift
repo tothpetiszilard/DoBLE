@@ -134,7 +134,10 @@ private final class BLEBridge: NSObject, CBCentralManagerDelegate, CBPeripheralD
             let hex = payload.map { String(format: "%02X", $0) }.joined()
             input.removeFirst(10 + length)
             if !identificationRecords.isEmpty || status == 7 {
-                guard payload.count >= 18, payload.prefix(2).elementsEqual([0x5A, 0x9B]) else {
+                let isRecord = payload.count >= 18 && payload.prefix(2).elementsEqual([0x5A, 0x9B])
+                let isContinuation = !identificationRecords.isEmpty && payload.count >= 2
+                    && payload[0] == 0x5A && payload[1] != 0x9B
+                guard isRecord || isContinuation else {
                     fail("Incomplete ECU identification sequence.")
                 }
                 identificationRecords.append(hex)

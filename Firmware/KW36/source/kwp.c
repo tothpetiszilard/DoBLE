@@ -43,6 +43,7 @@ static uint8_t connectionRequested = 0U;
 static uint8_t requestQueued = 0U;
 static uint8_t requestFailed = 0U;
 static uint8_t resultReady = 0U;
+static uint8_t identContinuation = 0U;
 static uint8_t kwpInitialized = 0U;
 static uint8_t connectBackoff = 0U;
 static uint16_t kwpTimeout = 0U;
@@ -65,6 +66,7 @@ Kwp_ReturnType Kwp_Init(void)
     requestQueued = 0U;
     requestFailed = 0U;
     resultReady = 0U;
+    identContinuation = 0U;
     retry = 0U;
     connectBackoff = 0U;
     kwpTimeout = 0U;
@@ -78,6 +80,7 @@ Kwp_ReturnType Kwp_DeInit(void)
     requestQueued = 0U;
     requestFailed = 0U;
     resultReady = 0U;
+    identContinuation = 0U;
     commandStatus = KWP_IDLE;
     diagStage = KWP_CONNECT;
     active = 0U;
@@ -105,6 +108,7 @@ Kwp_ReturnType Kwp_Request(uint8_t requestedEcuId, const uint8_t *reqPtr, uint16
         requestQueued = 1U;
         requestFailed = 0U;
         resultReady = 0U;
+        identContinuation = 0U;
         respLength = 0U;
         reqBuffer[0] = (uint8_t)(reqLen >> 8U);
         reqBuffer[1] = (uint8_t)reqLen;
@@ -316,6 +320,7 @@ void Kwp_Tick(void)
         if (++kwpTimeout >= KWP_TIMEOUT_5SECS)
         {
             kwpTimeout = 0U;
+            identContinuation = 0U;
             commandStatus = KWP_IDLE;
             diagStage = KWP_CLOSE;
             connectionRequested = 0U;
@@ -366,7 +371,9 @@ void Kwp_Receive(uint8_t *dataPtr, uint16_t len)
         if (dataPtr[2] == (uint8_t)(KWP_SID_POSRESP + expectedSid))
         {
             if ((expectedSid == KWP_SID_RECUID) && (reqLength >= 2U) &&
-                ((msgLen < 2U) || (dataPtr[3] != reqBuffer[KWP_HEADER_LEN + 1U])))
+                ((msgLen < 2U) ||
+                 ((dataPtr[3] != reqBuffer[KWP_HEADER_LEN + 1U]) &&
+                  ((identification == 0U) || (identContinuation == 0U)))))
             {
                 return;
             }
@@ -379,6 +386,7 @@ void Kwp_Receive(uint8_t *dataPtr, uint16_t len)
 
         if (resultReady != 0U)
         {
+            identContinuation = 0U;
             commandStatus = KWP_ERROR;
             return;
         }
@@ -390,10 +398,12 @@ void Kwp_Receive(uint8_t *dataPtr, uint16_t len)
         if ((identification != 0U) && (dataPtr[2] == 0x5AU) &&
             ((dataPtr[0] & 0x80U) != 0U))
         {
+            identContinuation = 1U;
             resultReady = 2U; /* Forward this record while waiting for the next one. */
             kwpTimeout = 0U;
             return;
         }
+        identContinuation = 0U;
         resultReady = 1U;
         diagStage = KWP_READY;
         commandStatus = KWP_IDLE;

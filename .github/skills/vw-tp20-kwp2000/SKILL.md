@@ -288,17 +288,42 @@ with no one-byte separators between them.
 
 Both records flag the first revision digit (`B0`). Submodule 1 (multifunction
 steering wheel buttons `E0221`) uses placeholder part number `XXXXXXXXXXX` and
-coding marker `00` (uncoded). For marker `00`, require all three coding bytes
-at offsets `18..20` to be `00 00 00` and treat coding as absent rather than
-`0000000`; treat all-zero WSC bytes at offsets `21..26` as absent (if non-zero,
-decode using §3.6). Reject marker `00` records with non-zero bytes at `18..20`
-as unrecognized instead of guessing their meaning.
+coding marker `00` (uncoded). For marker `00` (both parent ECUs such as
+Steering Assist `09`, Immobilizer `14`, and Auto HVAC `2C`, and submodules),
+require all three coding bytes at offsets `18..20` to be `00 00 00` and treat
+coding as absent rather than `0000000`; treat all-zero WSC bytes at offsets
+`21..26` as absent (if non-zero, decode using §3.6). Parent ECUs with marker
+`10` (long-coding modules such as BCM `20` and CAN Gateway `1F`) likewise have
+zeroed short-coding bytes at `18..20` and may carry a valid WSC at `21..26`.
+Reject marker `00` or `10` records with non-zero bytes at `18..20` as
+unrecognized instead of guessing their meaning.
+
+#### ABS/ESP MK60 split parent identification (`1A 9B`, TP2 address `03`)
+
+Evidence: [ESP.asc](../../../App/fixtures/ESP.asc), timestamps `10.116283..10.531359`.
+The negotiated tester TX is `790`, ECU TX is `300`. A single `1A 9B` produces
+three `ResponsePending` PDUs followed by a **single 48-byte `5A 9B` record
+split across two TP2 PDUs**:
+
+```text
+80 03 7F 1A 78                                        (x3 ResponsePending)
+80 24 5A 9B <34 bytes: 1K0907379AC 0101 ... ESP FRON> (36 bytes, bit 15 set)
+00 0D 5A <12 bytes: T MK60      >                     (13 bytes, final)
+```
+
+- The second PDU repeats the `0x5A` positive SID **without** repeating `0x9B`
+  and carries the remaining 12 bytes of the component string (`"ESP FRON"` +
+  `"T MK60      "` = `"ESP FRONT MK60      "`, total 36 + 12 = 48 bytes). It is
+  a continuation of the preceding `5A 9B` record, **not a submodule**.
+- Do not accept a `5A <non-9B>` continuation before an `80`-flagged `5A 9B`
+  record has started a sequence, and do not accept a terminal 1-byte `00 01 5A`
+  as a valid continuation.
 
 **DoBLE implementation invariants:**
 - KW36 and ESP32 initialization performs TP2 connection and `10 89` only. Identification is requested by the PC; do not introduce a hidden setup-time `1A 9B` or firmware identification cache.
-- Forward each intermediate record using the existing response buffer, consuming it before receiving another complete PDU. Keep the diagnostic request pending until the final record or an explicit error/timeout.
-- The private DoBLE BLE response status `7` carries an intermediate `5A 9B` record; status `0` carries the final record. This status is **not a KWP NRC or TP2 opcode**. The PC helpers emit `IDS <JSON array of hex PDUs>` with parent first; ordinary single replies remain `OK <hex PDU>`.
-- Parent-only older firmware cannot supply submodules; updated firmware and a matching PC helper are both required.
+- Forward each intermediate record using the existing response buffer, consuming it before receiving another complete PDU. Keep the diagnostic request pending until the final record or an explicit error/timeout. Once an `80`-flagged `5A 9B` record has started a sequence, firmware also forwards `5A <continuation>` PDUs (`len >= 2`, without `9B`) instead of dropping them.
+- The private DoBLE BLE response status `7` carries an intermediate `5A 9B` (or continuation) PDU; status `0` carries the final PDU. This status is **not a KWP NRC or TP2 opcode**. The PC helpers emit `IDS <JSON array of hex PDUs>` with parent first; ordinary single replies remain `OK <hex PDU>`. The PC parser merges any `5A <non-9B>` continuation PDU (stripping its leading `5A`) onto the preceding `5A 9B` record before decoding parent/submodule fields.
+- Parent-only older firmware cannot supply submodules or split MK60 continuations; updated firmware and a matching PC helper are both required.
 - Unknown submodule layouts must not erase a valid parent or sibling record.
   Keep the raw record inspectable and flag it as unrecognized instead of
   guessing coding/WSC offsets. The PC app saves unrecognized live
@@ -308,11 +333,7 @@ as unrecognized instead of guessing their meaning.
   Normal negative replies and demo data are excluded; save failures are
   visible in the footer.
 
-Regression evidence: [firmware replay tests](../../../Firmware/KW36/tests/kwp_response_pending_test.c) run against both KWP implementations, and [PC parser/bridge/UI tests](../../../App/test_bcm.py) use the supplied capture. Capture replay and builds were verified; live ECU behavior after these changes has not yet been verified.
-The PC replay tests also cover the supplied LWR and Steering wheel (`2A`)
-captures through the BLE helper, replay CLI, and GUI, unknown-record retention,
-and local raw-reply persistence. Both the LWR and Steering wheel (`2A`)
-corrections are PC-side; no additional firmware changes were required.
+Regression evidence: [firmware replay tests](../../../Firmware/KW36/tests/kwp_response_pending_test.c) run against both KWP implementations (covering `BCM.asc` and `ESP.asc`), and [PC parser/bridge/UI tests](../../../App/test_bcm.py) and [replay tests](../../../App/test_replay.py) cover the supplied BCM, LWR, Steering (`2A` and full capture), Door, and ESP (`03`) captures through the BLE helper, replay CLI, and GUI, unknown-record retention, and local raw-reply persistence. Capture replay and builds were verified; live ECU behavior after these changes has not yet been verified.
 
 #### `1A 9C` Flash Status Response Layout (`5A 9C <payload>`)
 Offsets relative to full response (`response[0] == 0x5A`, `response[1] == 0x9C`):

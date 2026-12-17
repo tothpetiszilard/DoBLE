@@ -165,6 +165,21 @@ class ReplyTests(unittest.TestCase):
         )
         self.assertEqual(vw_software_id(data), ("3C0937049AJ", "2202"))
         self.assertIn("SW: 3C0937049AJ  Rev: 2202", vw_identity_details(data)[0])
+        self.assertIn("WSC: 01324 785 00200", vw_identity_details(data)[0])
+        self.assertEqual(vw_identity_details(data)[1], "")
+
+    def test_parent_without_short_coding_preserves_wsc_and_rejects_bad_coding(self):
+        uncoded = bytes(10)
+        data = b"1K1909144M  " + b"1901" + uncoded
+        self.assertEqual(vw_identity_details(data), ("SW: 1K1909144M  Rev: 1901", ""))
+        uncoded = bytes(4) + bytes.fromhex("00 06 46 22 05 2C")
+        data = b"1K1909144M  " + b"1901" + uncoded
+        self.assertEqual(
+            vw_identity_details(data),
+            ("SW: 1K1909144M  Rev: 1901  WSC: 01324 785 00200", ""),
+        )
+        bad = data[:17] + b"\x01" + data[18:]
+        self.assertIn("not recognized", vw_identity_details(bad)[0])
 
     def test_dtc_report_rejects_truncated_and_negative_responses(self):
         self.assertEqual(dtc_records(positive_data(bytes.fromhex("58 01 AB CD 20"), 0x18)), [(0xABCD, 0x20)])

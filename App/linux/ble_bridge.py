@@ -84,7 +84,12 @@ class Bridge:
                 raise ValueError("Invalid diagnostic reply from the DoBLE tester.")
             payload = self.receive(length)
             if records or status == 7:
-                if payload[:2] != b"\x5a\x9b" or len(payload) < 18:
+                is_record = payload[:2] == b"\x5a\x9b" and len(payload) >= 18
+                is_continuation = (
+                    bool(records) and payload[:1] == b"\x5a"
+                    and payload[1:2] != b"\x9b" and len(payload) >= 2
+                )
+                if not (is_record or is_continuation):
                     raise ValueError("Incomplete ECU identification sequence.")
                 records.append(payload.hex().upper())
                 if len(records) > 64:

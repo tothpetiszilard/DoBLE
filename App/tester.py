@@ -141,17 +141,41 @@ def gateway_coding(data, revision):
     return workshop_id(data[:6]), data[12:-1].hex().upper()
 
 
+@dataclass(frozen=True)
+class CodingDetails:
+    recognized: bool
+    coding: str = ""
+    workshop: str = ""
+
+
+def vw_coding_details(data):
+    if len(data) < 26:
+        return CodingDetails(False)
+    marker = data[16]
+    if marker == 0 or marker == 0x10:
+        if data[17:20] != b"\x00\x00\x00":
+            return CodingDetails(False)
+        workshop = "" if data[20:26] == b"\x00\x00\x00\x00\x00\x00" else workshop_id(data[20:26])[5:]
+        return CodingDetails(True, "", workshop)
+    if marker == 3 or 0x21 <= marker <= 0x2F:
+        return CodingDetails(
+            True, f"{int.from_bytes(data[17:20], 'big'):07d}", workshop_id(data[20:26])[5:],
+        )
+    return CodingDetails(False)
+
+
 def vw_identity_details(data):
-    # Short coding follows the VW software ID, then a packed workshop identifier.
     software = vw_software_id(data)
     if software is None:
         return "Part number, coding and WSC format not recognized; see ASCII ID.", ""
     part, revision = software
     identity = f"SW: {part}  Rev: {revision}"
-    if len(data) < 26 or data[16] != 3:
+    details = vw_coding_details(data)
+    if not details.recognized:
         return f"{identity}  (coding and WSC format not recognized)", ""
-    coding = int.from_bytes(data[17:20], "big")
-    return f"{identity}  {workshop_id(data[20:26])}", f"{coding:07d}"
+    if details.workshop:
+        identity += f"  WSC: {details.workshop}"
+    return identity, details.coding
 
 
 @dataclass(frozen=True)
@@ -165,24 +189,35 @@ class SubmoduleIdentification:
     raw: bytes
 
 
+def merge_identification_records(payloads):
+    if not payloads:
+        raise ValueError("Invalid ECU identification sequence")
+    merged = []
+    for index, record in enumerate(payloads):
+        if index > 0 and record[:1] == b"\x5a" and record[1:2] != b"\x9b" and len(record) >= 2:
+            combined = merged[-1] + record[1:]
+            if len(combined) > 254:
+                raise ValueError("Invalid ECU identification record length")
+            merged[-1] = combined
+            continue
+        if len(record) < 18 or len(record) > 254:
+            raise ValueError("Invalid ECU identification record length")
+        reply_data(record, *IDENTIFICATION)
+        merged.append(record)
+    return merged
+
+
 def submodule_identification(payload, number):
     data = reply_data(payload, *IDENTIFICATION)
     software = vw_software_id(data)
     if software is None or len(data) < 27:
         raise ValueError("Unrecognized submodule identification record")
     marker = data[16]
-    if marker == 0:
-        if data[17:20] != b"\x00\x00\x00":
-            raise ValueError("Unrecognized submodule identification record")
-        coding = ""
-        workshop = "" if data[20:26] == b"\x00\x00\x00\x00\x00\x00" else workshop_id(data[20:26])[5:]
-    elif marker == 3 or 0x21 <= marker <= 0x2F:
-        coding = f"{int.from_bytes(data[17:20], 'big'):07d}"
-        workshop = workshop_id(data[20:26])[5:]
-    else:
+    details = vw_coding_details(data)
+    if not details.recognized or marker == 0x10:
         raise ValueError("Unrecognized submodule identification record")
     return SubmoduleIdentification(
-        number, *software, ascii_id(data[26:]), coding, workshop, payload,
+        number, *software, ascii_id(data[26:]), details.coding, details.workshop, payload,
     )
 
 
@@ -1095,11 +1130,7 @@ class Tester:
                 if (request != IDENTIFICATION or not isinstance(records, list) or not 2 <= len(records) <= 64
                         or any(not isinstance(record, str) for record in records)):
                     raise ValueError("Invalid ECU identification sequence")
-                payloads = [bytes.fromhex(record) for record in records]
-                for record in payloads:
-                    if len(record) < 18 or len(record) > 254:
-                        raise ValueError("Invalid ECU identification record length")
-                    reply_data(record, *IDENTIFICATION)
+                payloads = merge_identification_records([bytes.fromhex(record) for record in records])
                 payload = payloads[0]
                 for number, record in enumerate(payloads[1:], 1):
                     try:
@@ -1145,6 +1176,7 @@ class Tester:
                 data = reply_data(payload, service, parameter)
                 self.identity.set(ascii_id(data))
                 summary, coding = vw_identity_details(data)
+                coding_details = vw_coding_details(data)
                 self.id_details.set(summary)
                 self.id_note.set("")
                 self.set_coding(coding)
@@ -1162,8 +1194,8 @@ class Tester:
                 if software:
                     self.software_id.set(part)
                     self.revision_id.set(software[1])
-                    if coding:
-                        self.workshop.set(workshop_id(data[20:26])[5:])
+                    if coding_details.recognized:
+                        self.workshop.set(coding_details.workshop)
                     else:
                         self.id_note.set("Coding and WSC format not recognized.")
                 else:
