@@ -429,7 +429,7 @@ static void VwTp_HandleRx(VwTp_ChannelType *chPtr, uint8_t dlc, const uint8_t *d
             VwTp_SendClose(chPtr);
         }
     }
-    else if ((0xB0U == pciType) || (0x90U == pciType))
+    else if (0xB0U == pciType)
     {
         if (VWTP_ACK == chPtr->txState)
         {
@@ -451,7 +451,7 @@ static void VwTp_HandleRx(VwTp_ChannelType *chPtr, uint8_t dlc, const uint8_t *d
             }
             else
             {
-                /* Receiver rejected or missed the frame (e.g. 0x9x not-ready): rewind and resend after T3 */
+                /* Receiver rejected or missed the frame: rewind and resend after T3 */
                 chPtr->seqCntTx = ackSeq;
                 chPtr->ackSeqCntTx = ackSeq;
                 chPtr->txOffset = 0U;
@@ -465,6 +465,18 @@ static void VwTp_HandleRx(VwTp_ChannelType *chPtr, uint8_t dlc, const uint8_t *d
                 }
                 chPtr->txState = (chPtr->txSize > 0U) ? VWTP_WAIT : VWTP_IDLE;
             }
+        }
+    }
+    else if (0x90U == pciType)
+    {
+        if (VWTP_ACK == chPtr->txState)
+        {
+            /* ACK (Not Ready): wait T_WAIT (100 ms), then replay the outstanding frame. */
+            chPtr->txTimeout = 0U;
+            chPtr->txDelayTicks = (uint16_t)((100U + VWTP_TICK_PERIOD_MS - 1U) /
+                                             VWTP_TICK_PERIOD_MS);
+            chPtr->ackSeqCntTx = chPtr->seqCntTx;
+            chPtr->txState = VWTP_WAIT;
         }
     }
     else if (0xA8U == pci)
