@@ -4,6 +4,7 @@ idf_component_register(
         "doble_l2cap.c"
         "can_twai.c"
         "diagcore.c"
+        "isotp.c"
         "kwp.c"
         "vwtp.c"
         "vwtp_cfg.c"

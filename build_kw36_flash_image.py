@@ -128,7 +128,7 @@ def main() -> None:
     args = parser.parse_args()
 
     repository = Path(__file__).resolve().parent
-    application_project = repository / "Tester" / "KW36"
+    application_project = repository / "Firmware" / "KW36"
     bootloader_project = args.bootloader_project.expanduser().resolve()
     app_axf = application_project / "Debug" / "kw36_doble_tester.axf"
     bootloader_axf = (

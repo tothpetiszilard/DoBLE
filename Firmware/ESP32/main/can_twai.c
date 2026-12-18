@@ -16,6 +16,7 @@
 #define CAN_DIAG_CONNECT_ID_MASK    (0x780U) /* Matches 0x200..0x27F (all 7-bit VWTP ECU IDs) */
 #define CAN_DIAG_DATA_DEFAULT_ID    (0x300U)
 #define CAN_STD_ID_EXACT_MASK       (0x7FFU)
+#define CAN_EXT_ID_EXACT_MASK       (0x1FFFFFFFU)
 
 /* Power-of-2 ring/pool sizes */
 #define CAN_DIAG_RX_RING_SIZE       (32U)
@@ -28,9 +29,16 @@
 #define CAN_STB_STANDBY_LEVEL       (1)
 #define CAN_STB_WAKE_SETTLE_US      (100U)
 
+typedef enum
+{
+    kCanDiagProtoNone_c = 0U,
+    kCanDiagProtoVwtp_c = 1U,
+    kCanDiagProtoIsoTp_c = 2U
+} canDiagProto_t;
+
 typedef struct
 {
-    uint16_t identifier;
+    uint32_t identifier;
     uint8_t length;
     uint8_t flags;
     uint8_t data[CAN_CLASSIC_DATA_MAX];
@@ -45,7 +53,10 @@ typedef struct
 static twai_node_handle_t s_twaiNode = NULL;
 static bool s_stbInitialized = false;
 static volatile bool s_diagnosticMode = false;
+static volatile canDiagProto_t s_diagProto = kCanDiagProtoNone_c;
 static uint16_t s_diagDataRxId = CAN_DIAG_DATA_DEFAULT_ID;
+static uint32_t s_isoTpRxId = 0U;
+static volatile bool s_isoTpExtId = false;
 static portMUX_TYPE s_canMux = portMUX_INITIALIZER_UNLOCKED;
 
 /* Lock-free SPSC RX ring (producer: TWAI on_rx_done ISR, consumer: DiagCore task) */
@@ -85,7 +96,19 @@ static IRAM_ATTR bool CAN_OnRxDone(twai_node_handle_t handle,
         return false;
     }
 
-    if (!s_diagnosticMode || rxFrame.header.ide || rxFrame.header.rtr)
+    if (!s_diagnosticMode || rxFrame.header.rtr)
+    {
+        return false;
+    }
+
+    if (s_diagProto == kCanDiagProtoIsoTp_c)
+    {
+        if ((rxFrame.header.ide != 0U) != s_isoTpExtId)
+        {
+            return false;
+        }
+    }
+    else if (rxFrame.header.ide != 0U)
     {
         return false;
     }
@@ -102,9 +125,17 @@ static IRAM_ATTR bool CAN_OnRxDone(twai_node_handle_t handle,
     {
         canRxItem_t *slot = &s_rxRing[head & CAN_DIAG_RX_RING_MASK];
 
-        slot->identifier = (uint16_t)(rxFrame.header.id & CAN_STD_ID_EXACT_MASK);
+        if (rxFrame.header.ide != 0U)
+        {
+            slot->identifier = rxFrame.header.id & CAN_EXT_ID_EXACT_MASK;
+            slot->flags = CAN_RX_FLAG_EXT;
+        }
+        else
+        {
+            slot->identifier = rxFrame.header.id & CAN_STD_ID_EXACT_MASK;
+            slot->flags = 0U;
+        }
         slot->length = len;
-        slot->flags = 0U;
         for (uint8_t i = 0U; i < len; i++)
         {
             slot->data[i] = rxBuf[i];
@@ -113,7 +144,7 @@ static IRAM_ATTR bool CAN_OnRxDone(twai_node_handle_t handle,
         s_rxHead = head + 1U;
 
         CAN_DBG_INC(rxFrameCount);
-        CAN_DBG_SET(lastRxId, slot->identifier);
+        CAN_DBG_SET(lastRxId, (uint16_t)slot->identifier);
         CAN_DBG_HIGH_WATER(rxRingHighWater, used + 1U);
     }
     else
@@ -188,7 +219,8 @@ void CAN_SetDiagnosticNotifyTask(void *taskHandle, uint32_t notifyBit)
 
 void CAN_SetDiagnosticDataRxId(uint16_t rxId)
 {
-    if (!s_diagnosticMode || (s_twaiNode == NULL) || (rxId > 0x7FFU) || (rxId == s_diagDataRxId))
+    if (!s_diagnosticMode || (s_twaiNode == NULL) || (s_diagProto != kCanDiagProtoVwtp_c) ||
+        (rxId > 0x7FFU) || (rxId == s_diagDataRxId))
     {
         return;
     }
@@ -208,16 +240,9 @@ void CAN_SetDiagnosticDataRxId(uint16_t rxId)
     }
 }
 
-esp_err_t CAN_ConfigureForDiagnostics(void)
+static esp_err_t CAN_InitTwaiNode(const twai_mask_filter_config_t *filterCfg, canDiagProto_t proto)
 {
     esp_err_t err;
-
-    CAN_InitHardware();
-
-    if (s_diagnosticMode && (s_twaiNode != NULL))
-    {
-        return ESP_OK;
-    }
 
     if (s_twaiNode != NULL)
     {
@@ -251,13 +276,7 @@ esp_err_t CAN_ConfigureForDiagnostics(void)
         return err;
     }
 
-    const twai_mask_filter_config_t filterCfg = twai_make_dual_filter(
-        CAN_DIAG_CONNECT_BASE_ID,
-        CAN_DIAG_CONNECT_ID_MASK,
-        CAN_DIAG_DATA_DEFAULT_ID,
-        CAN_STD_ID_EXACT_MASK,
-        false);
-    err = twai_node_config_mask_filter(s_twaiNode, 0U, &filterCfg);
+    err = twai_node_config_mask_filter(s_twaiNode, 0U, filterCfg);
     if (err != ESP_OK)
     {
         (void)twai_node_delete(s_twaiNode);
@@ -283,18 +302,19 @@ esp_err_t CAN_ConfigureForDiagnostics(void)
     s_rxOverflow = false;
     s_txHead = 0U;
     s_txDone = 0U;
-    s_diagDataRxId = CAN_DIAG_DATA_DEFAULT_ID;
     CAN_DBG_RESET();
 
     /* Wake SIT1051AT/3 from standby before enabling TWAI */
     (void)gpio_set_level(DOBLE_CAN_STB_GPIO, CAN_STB_NORMAL_LEVEL);
     esp_rom_delay_us(CAN_STB_WAKE_SETTLE_US);
 
+    s_diagProto = proto;
     s_diagnosticMode = true;
     err = twai_node_enable(s_twaiNode);
     if (err != ESP_OK)
     {
         s_diagnosticMode = false;
+        s_diagProto = kCanDiagProtoNone_c;
         (void)gpio_set_level(DOBLE_CAN_STB_GPIO, CAN_STB_STANDBY_LEVEL);
         (void)twai_node_delete(s_twaiNode);
         s_twaiNode = NULL;
@@ -304,9 +324,77 @@ esp_err_t CAN_ConfigureForDiagnostics(void)
     return ESP_OK;
 }
 
+esp_err_t CAN_ConfigureForDiagnostics(void)
+{
+    CAN_InitHardware();
+
+    if (s_diagnosticMode && (s_twaiNode != NULL) && (s_diagProto == kCanDiagProtoVwtp_c))
+    {
+        return ESP_OK;
+    }
+
+    const twai_mask_filter_config_t filterCfg = twai_make_dual_filter(
+        CAN_DIAG_CONNECT_BASE_ID,
+        CAN_DIAG_CONNECT_ID_MASK,
+        CAN_DIAG_DATA_DEFAULT_ID,
+        CAN_STD_ID_EXACT_MASK,
+        false);
+    s_diagDataRxId = CAN_DIAG_DATA_DEFAULT_ID;
+    return CAN_InitTwaiNode(&filterCfg, kCanDiagProtoVwtp_c);
+}
+
+esp_err_t CAN_ConfigureForIsoTp(uint32_t rxId, bool extId)
+{
+    if (extId ? (rxId > CAN_EXT_ID_EXACT_MASK) : (rxId > CAN_STD_ID_EXACT_MASK))
+    {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    CAN_InitHardware();
+
+    const twai_mask_filter_config_t filterCfg = {
+        .id = rxId,
+        .mask = extId ? CAN_EXT_ID_EXACT_MASK : CAN_STD_ID_EXACT_MASK,
+        .is_ext = extId,
+        .dual_filter = false,
+    };
+
+    if (s_diagnosticMode && (s_twaiNode != NULL) && (s_diagProto == kCanDiagProtoIsoTp_c))
+    {
+        if ((s_isoTpRxId != rxId) || (s_isoTpExtId != extId))
+        {
+            esp_err_t err = twai_node_disable(s_twaiNode);
+            if (err != ESP_OK)
+            {
+                return err;
+            }
+            err = twai_node_config_mask_filter(s_twaiNode, 0U, &filterCfg);
+            if (err != ESP_OK)
+            {
+                (void)twai_node_enable(s_twaiNode);
+                return err;
+            }
+            portENTER_CRITICAL(&s_canMux);
+            s_isoTpRxId = rxId;
+            s_isoTpExtId = extId;
+            s_rxHead = 0U;
+            s_rxTail = 0U;
+            s_rxOverflow = false;
+            portEXIT_CRITICAL(&s_canMux);
+            return twai_node_enable(s_twaiNode);
+        }
+        return ESP_OK;
+    }
+
+    s_isoTpRxId = rxId;
+    s_isoTpExtId = extId;
+    return CAN_InitTwaiNode(&filterCfg, kCanDiagProtoIsoTp_c);
+}
+
 void CAN_ReleaseDiagnostics(void)
 {
     s_diagnosticMode = false;
+    s_diagProto = kCanDiagProtoNone_c;
 
     if (s_twaiNode != NULL)
     {
@@ -329,10 +417,18 @@ void CAN_ReleaseDiagnostics(void)
     portEXIT_CRITICAL(&s_canMux);
 }
 
-esp_err_t CAN_SendDiagnosticFrame(uint16_t identifier, uint8_t length, const uint8_t *data)
+esp_err_t CAN_SendIsoTpFrame(uint32_t identifier, uint8_t length, const uint8_t *data, uint8_t flags)
 {
-    if (!s_diagnosticMode || (s_twaiNode == NULL) || (identifier > 0x7FFU) ||
-        (length == 0U) || (length > CAN_CLASSIC_DATA_MAX) || (data == NULL))
+    const bool isExt = ((flags & CAN_RX_FLAG_EXT) != 0U);
+
+    if (!s_diagnosticMode || (s_twaiNode == NULL) || (data == NULL) ||
+        (length == 0U) || (length > CAN_CLASSIC_DATA_MAX) ||
+        ((flags & (uint8_t)~CAN_RX_FLAG_EXT) != 0U))
+    {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    if (isExt ? (identifier > CAN_EXT_ID_EXACT_MASK) : (identifier > CAN_STD_ID_EXACT_MASK))
     {
         return ESP_ERR_INVALID_ARG;
     }
@@ -349,6 +445,7 @@ esp_err_t CAN_SendDiagnosticFrame(uint16_t identifier, uint8_t length, const uin
     memset(&slot->frame, 0, sizeof(slot->frame));
     memcpy(slot->data, data, length);
     slot->frame.header.id = identifier;
+    slot->frame.header.ide = isExt ? 1U : 0U;
     slot->frame.header.dlc = length;
     slot->frame.buffer = slot->data;
     slot->frame.buffer_len = length;
@@ -363,9 +460,14 @@ esp_err_t CAN_SendDiagnosticFrame(uint16_t identifier, uint8_t length, const uin
     }
 
     CAN_DBG_INC(txSubmittedCount);
-    CAN_DBG_SET(lastTxId, identifier);
+    CAN_DBG_SET(lastTxId, (uint16_t)identifier);
     CAN_DBG_HIGH_WATER(txPoolHighWater, inFlight + 1U);
     return ESP_OK;
+}
+
+esp_err_t CAN_SendDiagnosticFrame(uint16_t identifier, uint8_t length, const uint8_t *data)
+{
+    return CAN_SendIsoTpFrame((uint32_t)identifier, length, data, 0U);
 }
 
 esp_err_t CAN_PopDiagnosticFrame(canRxFrame_t *frame, bool *hasFrame)
