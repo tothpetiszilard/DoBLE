@@ -9,6 +9,7 @@
 #define VWTP_TXBUFFERSIZE        (256U)
 #define VWTP_RXBUFFERSIZE        (256U)
 #define VWTP_TICK_PERIOD_MS      (5U)
+#define VWTP_MAX_TX_RETRIES      (5U)
 
 #define CAN_OK                   (ESP_OK)
 #define VWTP_SENDMESSAGE(id, len, dataPtr) CAN_SendDiagnosticFrame((id), (len), (dataPtr))
@@ -66,10 +67,13 @@ typedef struct
     uint16_t peerIpsTicks;
     uint8_t peerBlockSize;
     uint8_t peerAckTimeout;
+    uint8_t txBlockCnt;
+    uint8_t txRetryCnt;
     uint8_t rxTimeout;
     uint16_t rxSize;
     uint16_t txSize;
     uint16_t txOffset;
+    uint16_t txAckOffset;
     VwTp_StatesType txState;
     VwTp_StatesType rxState;
     VwTp_TxTasks txFlags;
