@@ -431,7 +431,7 @@ class DemoGUI(unittest.TestCase):
         except tk.TclError as error:
             self.skipTest(f"No Tk display: {error}")
         root.withdraw()
-        tester = Tester(root, demo=True, bench=True)
+        tester = Tester(root, demo=True)
         self.addCleanup(tester.exit)
         self.assertEqual([tester.tabs.tab(tab, "text") for tab in tester.tabs.tabs()],
                          ["Measurement blocks", "Error codes", "Coding", "Submodules", "Security access"])
@@ -532,18 +532,13 @@ class DemoGUI(unittest.TestCase):
         except tk.TclError as error:
             self.skipTest(f"No Tk display: {error}")
         root.withdraw()
-        tester = Tester(root, demo=True, bench=True)
+        tester = Tester(root, demo=True)
         self.addCleanup(tester.exit)
         tester.toggle_connection()
         tester.read_events()
         with patch("tester.messagebox.askyesno", return_value=False):
             tester.clear_dtcs()
         self.assertIsNone(tester.pending)
-        tester.ecu.set("03 - ABS Brakes")
-        with patch("tester.messagebox.askyesno") as confirm:
-            tester.clear_dtcs()
-            confirm.assert_not_called()
-        tester.ecu.set("07 - Instrument cluster")
         with patch.object(tester, "show_dtcs") as report:
             self.assertTrue(tester.send(*READ_DTCS))
             tester.read_events()
@@ -562,7 +557,7 @@ class DemoGUI(unittest.TestCase):
         except tk.TclError as error:
             self.skipTest(f"No Tk display: {error}")
         root.withdraw()
-        tester = Tester(root, demo=True, bench=True)
+        tester = Tester(root, demo=True)
         self.addCleanup(tester.exit)
         tester.toggle_connection()
         tester.read_events()

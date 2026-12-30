@@ -18,7 +18,7 @@ class ChannelSendError(ConnectionError):
     pass
 
 
-def parse_request(line, bench):
+def parse_request(line):
     try:
         fields = line.split()
         if not 3 <= len(fields) <= 7 or any(len(field) > 2 for field in fields):
@@ -34,9 +34,9 @@ def parse_request(line, bench):
         b"\x1a\x9b", b"\x1a\x91", b"\x18\x02\xff\x00",
     ) or (ecu == 0x1F and request in (b"\x1a\x9a", b"\x1a\x9f"))
     allowed = allowed or security_access
-    allowed = allowed or (bench and ecu in (0x01, 0x07) and request == b"\x14\xff\x00")
+    allowed = allowed or request == b"\x14\xff\x00"
     if not allowed:
-        raise ValueError("Unsupported diagnostic request. DTC clearing requires bench mode and ECU 01 or 07.")
+        raise ValueError("Unsupported diagnostic request. DTC clearing is limited to the 14 FF 00 service.")
     return ecu, request
 
 
@@ -306,7 +306,7 @@ def main():
         bridge = connect_bridge(target)
         print("READY " + name, flush=True)
         for line in sys.stdin:
-            ecu, request = parse_request(line, "--bench" in sys.argv[1:])
+            ecu, request = parse_request(line)
             stage = "diagnostic request"
             bridge, response = request_with_reconnect(bridge, ecu, request)
             print(response, flush=True)

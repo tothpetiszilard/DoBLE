@@ -412,10 +412,10 @@ def block_fields(data):
 
 
 class ProcessBridge:
-    def __init__(self, command, bench):
+    def __init__(self, command):
         self.events = queue.SimpleQueue()
         self.process = subprocess.Popen(
-            command + (["--bench"] if bench else []),
+            command,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", bufsize=1,
         )
@@ -447,13 +447,13 @@ class ProcessBridge:
 
 
 class MacBridge(ProcessBridge):
-    def __init__(self, bench):
-        super().__init__([str(APP_DIR / "build" / "doble-ble-bridge")], bench)
+    def __init__(self):
+        super().__init__([str(APP_DIR / "build" / "doble-ble-bridge")])
 
 
 class LinuxBridge(ProcessBridge):
-    def __init__(self, bench):
-        super().__init__([sys.executable, str(APP_DIR / "linux" / "ble_bridge.py")], bench)
+    def __init__(self):
+        super().__init__([sys.executable, str(APP_DIR / "linux" / "ble_bridge.py")])
 
 
 class DemoBridge:
@@ -499,8 +499,8 @@ class DemoBridge:
 
 
 class Tester:
-    def __init__(self, root, demo, bench=False):
-        self.root, self.demo, self.bench = root, demo, bench
+    def __init__(self, root, demo):
+        self.root, self.demo = root, demo
         self.bridge = None
         self.ready = self.polling = False
         self.verifying_clear = False
@@ -534,7 +534,7 @@ class Tester:
         self.ecu = tk.StringVar(value="07 - Instrument cluster")
         self.ecu_choices = module_choices(DEFAULT_MODULES)
         self.gateway_list_loaded = False
-        root.title("DoBLE Diagnostic Tester" + (" - DEMO" if demo else " - BENCH" if bench else ""))
+        root.title("DoBLE Diagnostic Tester" + (" - DEMO" if demo else ""))
         root.minsize(820, 500)
         frame = ttk.Frame(root, padding=12)
         frame.pack(fill="both", expand=True)
@@ -650,9 +650,8 @@ class Tester:
         diagnostics.pack(fill="x")
         self.dtc_button = ttk.Button(diagnostics, text="Read DTCs", command=lambda: self.send(*READ_DTCS))
         self.dtc_button.pack(side="left")
-        if bench:
-            self.clear_button = ttk.Button(diagnostics, text="Clear DTCs...", command=self.clear_dtcs)
-            self.clear_button.pack(side="left", padx=6)
+        self.clear_button = ttk.Button(diagnostics, text="Clear DTCs...", command=self.clear_dtcs)
+        self.clear_button.pack(side="left", padx=6)
         self.dtc_status = tk.StringVar(value="DTCs not read.")
         ttk.Label(errors, textvariable=self.dtc_status).pack(anchor="w", pady=(8, 4))
         dtc_table = ttk.Frame(errors)
@@ -987,8 +986,7 @@ class Tester:
         for button in (self.id_button, self.hw_button, self.dtc_button,
                        self.seed_button, self.key_button):
             button.configure(state="normal" if self.ready and idle else "disabled")
-        if self.bench:
-            self.clear_button.configure(state="normal" if self.ready and idle else "disabled")
+        self.clear_button.configure(state="normal" if self.ready and idle else "disabled")
         self.poll_button.configure(text="Stop live polling" if self.polling else "Start live polling",
                                    state="normal" if self.ready and (idle or self.polling) else "disabled")
         self.log_button.configure(text="Stop CSV logging" if self.log_file else "Start CSV logging...",
@@ -1057,7 +1055,7 @@ class Tester:
             return
         try:
             self.bridge = (DemoBridge() if self.demo else
-                           (MacBridge(self.bench) if sys.platform == "darwin" else LinuxBridge(self.bench)))
+                           (MacBridge() if sys.platform == "darwin" else LinuxBridge()))
         except FileNotFoundError:
             self.status.set("BLE helper missing. Run: sh App/macos/build.sh")
         except OSError as error:
@@ -1109,9 +1107,6 @@ class Tester:
             self.hardware_id.set("Reading hardware part number...")
 
     def clear_dtcs(self):
-        if not self.bench or self.ecu.get().strip() not in ("01", "07", "01 - Engine", "07 - Instrument cluster"):
-            self.status.set("DTC clearing is only available for bench ECU 01 or 07.")
-            return
         if messagebox.askyesno(
             "Clear DTCs",
             f"Clear fault history and associated records on ECU {self.ecu.get().strip()}?\n"
@@ -1543,8 +1538,7 @@ class Tester:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="DoBLE diagnostic tester")
     parser.add_argument("--demo", action="store_true", help="use simulated ECU replies instead of BLE")
-    parser.add_argument("--bench", action="store_true", help="enable confirmed DTC clearing on bench ECUs")
     args = parser.parse_args()
     root = tk.Tk()
-    Tester(root, args.demo, args.bench)
+    Tester(root, args.demo)
     root.mainloop()

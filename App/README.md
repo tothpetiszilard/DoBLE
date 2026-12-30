@@ -107,8 +107,8 @@ replays the gateway identification capture at `1F`; live gateway operation
 has not been verified.
 
 On the **Error codes** tab, **Read DTCs** shows the stored codes and their status bytes in hex. Save the
-results before clearing. For bench ECUs `01` and `07`, launch with `--bench` to
-enable **Clear DTCs...** and confirm the target in the prompt. Clearing can
+results before clearing. **Clear DTCs...** is always available; confirm the
+target in the prompt. Clearing can
 erase fault history and associated records. After a matching acknowledgment,
 the tester automatically reads the faults again. Active faults may still be
 reported. A failed readback does not mean there are no faults. Only a complete
@@ -207,7 +207,7 @@ testers are found and accepts `SELECT <zero-based index>`, then reports
 address followed by the request bytes in space-separated hex. It supports
 identification (`1A 9B`, `1A 91`, plus `1A 9A` and `1A 9F` on `1F`), local-identifier reads (`21 xx`), DTC
 reading (`18 02 FF 00`), security access (`27 01`/`27 03` and `27 02`/`27 04` with a
-4-byte key), and bench-only clearing (`14 FF 00`, reply `54 FF 00`).
+4-byte key), and confirmed clearing (`14 FF 00`, reply `54 FF 00`).
 Replies are `OK <hex KWP reply>`, `IDS <JSON array of hex KWP replies>`
 (parent first, then submodules), or `STATUS <decimal DoBLE status>`; a
 transport or protocol error emits `ERR <message>` and exits.

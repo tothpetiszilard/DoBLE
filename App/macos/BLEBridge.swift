@@ -63,16 +63,14 @@ private final class BLEBridge: NSObject, CBCentralManagerDelegate, CBPeripheralD
         let ecu = bytes[0]
         let request = Array(bytes.dropFirst())
         let service = request[0]
-        let benchClear = CommandLine.arguments.dropFirst().contains("--bench")
-            && (ecu == 0x01 || ecu == 0x07) && request == [0x14, 0xFF, 0x00]
         let securityAccess = request.first == 0x27 && (
             request == [0x27, 0x01] || request == [0x27, 0x03] ||
             (request.count == 6 && (request[1] == 0x02 || request[1] == 0x04)))
         guard (service == 0x21 && request.count == 2) ||
               request == [0x1A, 0x9B] || request == [0x1A, 0x91] ||
               (ecu == 0x1F && (request == [0x1A, 0x9A] || request == [0x1A, 0x9F])) ||
-              request == [0x18, 0x02, 0xFF, 0x00] || benchClear || securityAccess else {
-            fail("Unsupported diagnostic request. DTC clearing requires bench mode and ECU 01 or 07.")
+              request == [0x18, 0x02, 0xFF, 0x00] || request == [0x14, 0xFF, 0x00] || securityAccess else {
+            fail("Unsupported diagnostic request. DTC clearing is limited to the 14 FF 00 service.")
         }
         guard ready, pending == nil, output.isEmpty, let channel else {
             fail("The BLE link is not ready for a new request.")

@@ -105,23 +105,23 @@ class LinuxBridgeTests(unittest.TestCase):
             ("00:00:00:00:00:00", 0, 0, LE_PUBLIC_ADDRESS_TYPE)
         )
 
-    def test_request_whitelist_and_bench_clear(self):
-        self.assertEqual(parse_request("07 1A 9B", False), (7, b"\x1a\x9b"))
-        self.assertEqual(parse_request("07 21 01", False), (7, b"\x21\x01"))
-        self.assertEqual(parse_request("1F 1A 9A", False), (31, b"\x1a\x9a"))
-        self.assertEqual(parse_request("1F 1A 9F", False), (31, b"\x1a\x9f"))
-        self.assertEqual(parse_request("07 14 FF 00", True), (7, b"\x14\xff\x00"))
-        self.assertEqual(parse_request("07 27 03", False), (7, b"\x27\x03"))
-        self.assertEqual(parse_request("07 27 01", False), (7, b"\x27\x01"))
-        self.assertEqual(parse_request("07 27 04 12 34 56 78", False),
+    def test_request_whitelist_and_clear(self):
+        self.assertEqual(parse_request("07 1A 9B"), (7, b"\x1a\x9b"))
+        self.assertEqual(parse_request("07 21 01"), (7, b"\x21\x01"))
+        self.assertEqual(parse_request("1F 1A 9A"), (31, b"\x1a\x9a"))
+        self.assertEqual(parse_request("1F 1A 9F"), (31, b"\x1a\x9f"))
+        self.assertEqual(parse_request("07 14 FF 00"), (7, b"\x14\xff\x00"))
+        self.assertEqual(parse_request("07 27 03"), (7, b"\x27\x03"))
+        self.assertEqual(parse_request("07 27 01"), (7, b"\x27\x01"))
+        self.assertEqual(parse_request("07 27 04 12 34 56 78"),
                          (7, b"\x27\x04\x12\x34\x56\x78"))
-        for line, bench in (("07 14 FF 00", False), ("1F 14 FF 00", True),
-                            ("07 1A 9A", True), ("07 1A 9F", True), ("07 00 01", True),
-                            ("07 -1 01", True), ("07 100 01", True),
-                            ("07 27 03 00", False), ("07 27 05 12 34 56 78", False),
-                            ("07 27 04 12 34 56", False), ("07 27", False)):
+        for line in ("07 14 FF 01", "07 14 FF 00 00",
+                     "07 1A 9A", "07 1A 9F", "07 00 01",
+                     "07 -1 01", "07 100 01",
+                     "07 27 03 00", "07 27 05 12 34 56 78",
+                     "07 27 04 12 34 56", "07 27"):
             with self.subTest(line=line), self.assertRaises(ValueError):
-                parse_request(line, bench)
+                parse_request(line)
 
     def test_handshake_and_fragmented_reply(self):
         channel = Mock()
