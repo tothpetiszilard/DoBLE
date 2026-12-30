@@ -54,9 +54,15 @@ def load_labels(path):
 
     labels = {}
     coding = []
+    security = []
     for row in csv.reader(text.splitlines(), skipinitialspace=True):
         if len(row) >= 2 and re.fullmatch(r"C[0-9]{2}", row[0].strip(), re.IGNORECASE):
             coding.append(",".join(row[1:]).strip())
+            continue
+        if len(row) >= 2 and re.fullmatch(r"S[0-9]{2}", row[0].strip(), re.IGNORECASE):
+            entry = ",".join(row[1:]).strip()
+            if entry:
+                security.append(entry)
             continue
         if len(row) < 3 or not re.fullmatch(r"[0-9]{1,3}", row[0].strip()):
             continue
@@ -73,9 +79,9 @@ def load_labels(path):
             notes = ", ".join(part.strip() for part in row[4:] if part.strip())
             if name:
                 labels.setdefault(number, BlockLabel()).fields[int(slot)] = (name, notes)
-    if not coding and not any(block.fields for block in labels.values()):
+    if not coding and not security and not any(block.fields for block in labels.values()):
         raise ValueError("No measuring-block or short-coding labels found. Select a .lbl file, not a redirect list.")
-    return labels, coding
+    return labels, coding, security
 
 
 def decode_coding(coding, lines):

@@ -21,15 +21,19 @@ class ChannelSendError(ConnectionError):
 def parse_request(line, bench):
     try:
         fields = line.split()
-        if not 3 <= len(fields) <= 5 or any(len(field) > 2 for field in fields):
+        if not 3 <= len(fields) <= 7 or any(len(field) > 2 for field in fields):
             raise ValueError
         data = bytes(int(field, 16) for field in fields)
     except ValueError:
         raise ValueError("Expected an ECU address followed by a supported diagnostic request.") from None
     ecu, request = data[0], data[1:]
+    security_access = request[:1] == b"\x27" and (
+        request in (b"\x27\x01", b"\x27\x03") or (request[:2] in (b"\x27\x02", b"\x27\x04") and len(request) == 6)
+    )
     allowed = (len(request) == 2 and request[0] == 0x21) or request in (
         b"\x1a\x9b", b"\x1a\x91", b"\x18\x02\xff\x00",
     ) or (ecu == 0x1F and request in (b"\x1a\x9a", b"\x1a\x9f"))
+    allowed = allowed or security_access
     allowed = allowed or (bench and ecu in (0x01, 0x07) and request == b"\x14\xff\x00")
     if not allowed:
         raise ValueError("Unsupported diagnostic request. DTC clearing requires bench mode and ECU 01 or 07.")

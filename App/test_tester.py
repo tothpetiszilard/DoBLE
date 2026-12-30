@@ -13,7 +13,7 @@ from tester import (
     CLEAR_DTCS, DEFAULT_MODULES, GATEWAY_INSTALLATION, READ_DTCS, Tester,
     ascii_id, block_fields, decode_field, dtc_records, dtc_status_details,
     gateway_coding, hardware_part_number, installation_modules, module_choices,
-    positive_data, reply_data, vag_dtc_code, vag_p_code, vw_identity_details, vw_software_id,
+    positive_data, reply_data, security_key, vag_dtc_code, vag_p_code, vw_identity_details, vw_software_id,
 )
 
 
@@ -65,8 +65,9 @@ class LabelTests(unittest.TestCase):
                 b"; sample\r\n003,0,Temperatures\r\n003,1,Coolant,Sensor,Expected 90 \xb0C\r\n"
                 b"A003,2,Adaptation\r\nB003,2,Basic Settings\r\n003,4,\"Fan, secondary\"\r\n"
             )
-            labels, coding = load_labels(path)
+            labels, coding, security = load_labels(path)
         self.assertEqual(coding, [])
+        self.assertEqual(security, [])
         self.assertEqual(labels[3].title, "Temperatures")
         self.assertEqual(labels[3].fields, {
             1: ("Coolant Sensor", "Expected 90 \N{DEGREE SIGN}C"),
@@ -88,7 +89,7 @@ class LabelTests(unittest.TestCase):
                 "C09,+5 = Washer Fluid Warning\n",
                 encoding="utf-8",
             )
-            labels, coding = load_labels(path)
+            labels, coding, security = load_labels(path)
         self.assertEqual(labels, {})
         self.assertEqual(decode_coding("0261108", coding), [
             "Equipment: 61 - Manual Transmission; AFS; Unrecognized remainder: +25",
@@ -190,6 +191,20 @@ class ReplyTests(unittest.TestCase):
             dtc_records(positive_data(bytes.fromhex("58 02 AB CD 20"), 0x18))
         with self.assertRaisesRegex(ValueError, "0x11"):
             positive_data(bytes.fromhex("7F 18 11"), 0x18)
+
+    def test_security_key_adds_constant_and_rejects_bad_seed_length(self):
+        self.assertEqual(security_key(bytes.fromhex("12 34 56 78")).hex(" ").upper(),
+                         "12 34 8C 9D")
+        self.assertEqual(security_key(bytes.fromhex("00 00 00 00")).hex(" ").upper(),
+                         "00 00 36 25")
+        self.assertEqual(security_key(bytes.fromhex("00 00 01 00")).hex(" ").upper(),
+                         "00 00 37 25")
+        self.assertEqual(security_key(bytes.fromhex("12 34 56 78"), 20113).hex(" ").upper(),
+                         "12 34 A5 09")
+        with self.assertRaisesRegex(ValueError, "seed length"):
+            security_key(b"")
+        with self.assertRaisesRegex(ValueError, "seed length"):
+            security_key(bytes(5))
 
     def test_dtc_codes_and_status_are_decoded(self):
         self.assertEqual(vag_dtc_code(0x023D), "00573")
@@ -419,7 +434,7 @@ class DemoGUI(unittest.TestCase):
         tester = Tester(root, demo=True, bench=True)
         self.addCleanup(tester.exit)
         self.assertEqual([tester.tabs.tab(tab, "text") for tab in tester.tabs.tabs()],
-                         ["Measurement blocks", "Error codes", "Coding", "Submodules"])
+                         ["Measurement blocks", "Error codes", "Coding", "Submodules", "Security access"])
         tester.toggle_connection()
         tester.read_events()
         tester.send(*READ_DTCS)
@@ -569,6 +584,109 @@ class DemoGUI(unittest.TestCase):
             tester.finish_read("OK", "580205136400036E")
             report.assert_called_once_with([(0x0513, 0x64), (0x0003, 0x6E)])
             self.assertIn("Clear acknowledged. ECU 07 reported 2 DTC(s)", tester.status.get())
+
+    def test_security_access_sends_seed_and_key(self):
+        try:
+            root = tk.Tk()
+        except tk.TclError as error:
+            self.skipTest(f"No Tk display: {error}")
+        root.withdraw()
+        tester = Tester(root, demo=True)
+        self.addCleanup(tester.exit)
+        tester.toggle_connection()
+        tester.read_events()
+        with patch.object(tester.bridge, "send") as send:
+            tester.ecu.set("07 - Instrument cluster")
+            tester.request_seed()
+            send.assert_called_with(7, 0x27, 3)
+            tester.bridge.events.put("OK 67 03 12 34 56 78")
+            tester.read_events()
+            self.assertEqual(tester.security_seed.get(), "12 34 56 78")
+            self.assertIn("Seed received for level 03", tester.security_status.get())
+            tester.send_key()
+            send.assert_called_with(7, 0x27, 4, 0x12, 0x34, 0x8C, 0x9D)
+            tester.bridge.events.put("OK 67 04")
+            tester.read_events()
+            self.assertEqual(tester.security_key.get(), "12 34 8C 9D")
+            self.assertIn("Security access granted for level 04", tester.security_status.get())
+            tester.security_level.set("01 - Programming")
+            tester.reset_security()
+            tester.request_seed()
+            send.assert_called_with(7, 0x27, 1)
+            tester.bridge.events.put("OK 67 01 12 34 56 78")
+            tester.read_events()
+            self.assertEqual(tester.security_seed.get(), "12 34 56 78")
+            tester.send_key()
+            send.assert_called_with(7, 0x27, 2, 0x12, 0x34, 0x8C, 0x9D)
+            tester.bridge.events.put("OK 67 02")
+            tester.read_events()
+            self.assertIn("Security access granted for level 02", tester.security_status.get())
+            tester.pending = (0x27, 3)
+            tester.finish_read("OK", "7F 27 33")
+            self.assertIn("NRC 0x33", tester.security_status.get())
+            tester.security_level.set("03 - Adaptation / readout")
+            tester.request_seed()
+            tester.finish_read("OK", "67 03 00 00 00 00")
+            self.assertIn("already unlocked", tester.security_status.get())
+            tester.reset_security()
+            tester.request_seed()
+            tester.finish_read("OK", "67 03 12 34 56 78")
+            tester.send_key()
+            tester.finish_read("OK", "67 04 E7")
+            self.assertIn("Additional status byte 0xE7", tester.security_status.get())
+            tester.send_key()
+            tester.finish_read("OK", "67 04 00 00")
+            self.assertIn("Unexpected ECU reply", tester.security_status.get())
+            tester.send_key()
+            tester.finish_read("OK", "67 04")
+            self.assertIn("Security access granted for level 04", tester.security_status.get())
+
+    def test_security_addend_is_editable_and_loaded_from_lbl(self):
+        try:
+            root = tk.Tk()
+        except tk.TclError as error:
+            self.skipTest(f"No Tk display: {error}")
+        root.withdraw()
+        tester = Tester(root, demo=True)
+        self.addCleanup(tester.exit)
+        tester.toggle_connection()
+        tester.read_events()
+        self.assertEqual(tester.security_addend.get(), "13861")
+        with patch.object(tester.bridge, "send") as send:
+            tester.ecu.set("07 - Instrument cluster")
+            tester.request_seed()
+            tester.bridge.events.put("OK 67 03 12 34 56 78")
+            tester.read_events()
+            self.assertIn("seed + 13861", tester.security_status.get())
+            tester.security_addend.set("20113")
+            tester.send_key()
+            send.assert_called_with(7, 0x27, 4, 0x12, 0x34, 0xA5, 0x09)
+            tester.security_addend.set("abc")
+            tester.send_key()
+            self.assertIn("decimal number", tester.security_status.get())
+            tester.security_addend.set("12345")
+            tester.request_seed()
+            tester.pending = (0x27, 3)
+            tester.bridge.events.put("OK 67 03 12 34 56 78")
+            tester.read_events()
+            self.assertIn("seed + 12345", tester.security_status.get())
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "cluster.lbl"
+            path.write_text(
+                "S00,Instrument Cluster (J285) Security Access\n"
+                "S01,13861 = Adaptation Enabling\n"
+                "001,1,Manual label\n",
+                encoding="utf-8",
+            )
+            self.assertTrue(tester.load_profile(path))
+            self.assertIn("13861 (Adaptation Enabling)", tester.security_constants.get())
+        with patch.object(tester.bridge, "send") as send:
+            tester.security_addend.set("13861")
+            tester.request_seed()
+            tester.bridge.events.put("OK 67 03 12 34 56 78")
+            tester.read_events()
+            tester.send_key()
+            send.assert_called_with(7, 0x27, 4, 0x12, 0x34, 0x8C, 0x9D)
 
     def test_reads_identity_and_cycles_selected_blocks(self):
         try:

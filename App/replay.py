@@ -226,7 +226,7 @@ class ReplayTester(Tester):
     def update_controls(self):
         super().update_controls()
         for control in (self.connect_button, self.ecu_box, self.hw_button, self.dtc_button,
-                        self.poll_button, self.log_button):
+                        self.seed_button, self.key_button, self.poll_button, self.log_button):
             control.configure(state="disabled")
 
     def toggle_connection(self):

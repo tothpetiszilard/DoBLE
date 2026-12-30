@@ -118,6 +118,16 @@ Engine `01` has not been tested live. The service bytes are for VW KWP2000 over
 TP2.0, not the K-line protocol used by [KLineKWP1281Lib](https://github.com/domnulvlad/KLineKWP1281Lib/).
 Coding writes and flash/ROM/EEPROM access are not implemented.
 
+On the **Security access** tab, **Request seed (27 03)** sends the KWP2000
+SecurityAccess request and **Send key (27 04)** sends the login key: the tester
+adds the login constant to the 32-bit big-endian seed and sends the result as
+four bytes. An all-zero seed means the level is already unlocked. Supported
+levels are adaptation/readout (`03`) and programming (`01`). The login addend
+defaults to `13861` (`0x3625`) but can be edited in the **Addend** field. When
+the loaded LBL file lists security records (`Sxx,<constant> = <description>`),
+the tester displays them next to the field; the manual input remains available
+in parallel.
+
 The Engine (`01`) and Instrument Cluster (`07`) presets and suggested
 blocks are based on the 8P bench setup. Other ECUs may not support all
 blocks. The tester decodes KWP measurement fields, including numeric values,
@@ -196,7 +206,8 @@ testers are found and accepts `SELECT <zero-based index>`, then reports
 `READY <device name>` and accepts an ECU
 address followed by the request bytes in space-separated hex. It supports
 identification (`1A 9B`, `1A 91`, plus `1A 9A` and `1A 9F` on `1F`), local-identifier reads (`21 xx`), DTC
-reading (`18 02 FF 00`), and bench-only clearing (`14 FF 00`, reply `54 FF 00`).
+reading (`18 02 FF 00`), security access (`27 01`/`27 03` and `27 02`/`27 04` with a
+4-byte key), and bench-only clearing (`14 FF 00`, reply `54 FF 00`).
 Replies are `OK <hex KWP reply>`, `IDS <JSON array of hex KWP replies>`
 (parent first, then submodules), or `STATUS <decimal DoBLE status>`; a
 transport or protocol error emits `ERR <message>` and exits.

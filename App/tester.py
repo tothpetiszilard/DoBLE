@@ -2,6 +2,7 @@ import argparse
 import csv
 import json
 import queue
+import re
 import subprocess
 import sys
 import threading
@@ -21,6 +22,9 @@ GATEWAY_INSTALLATION = (0x1A, 0x9F)
 HARDWARE_ID = (0x1A, 0x91)
 READ_DTCS = (0x18, 0x02, 0xFF, 0x00)
 CLEAR_DTCS = (0x14, 0xFF, 0x00)
+SECURITY_ACCESS = 0x27
+SECURITY_LEVELS = (("03 - Adaptation / readout", 3), ("01 - Programming", 1))
+SECURITY_KEY_ADDEND = 13861
 CSV_HEADER = ["timestamp_utc", "ecu_hex", "did", "field_1", "field_2", "field_3", "field_4", "payload_hex"]
 APP_DIR = Path(__file__).resolve().parent
 LABEL_DIRS = (APP_DIR.parent, APP_DIR.parent / "LBL", APP_DIR / "profiles")
@@ -80,6 +84,13 @@ def reply_data(payload, service, parameter):
     if len(data) < 2 or data[0] != parameter:
         raise ValueError("Unexpected ECU reply")
     return data[1:]
+
+
+def security_key(seed, addend=SECURITY_KEY_ADDEND):
+    # VAG adaptation/readout level: 32-bit big-endian seed plus the login constant.
+    if not 1 <= len(seed) <= 4:
+        raise ValueError("Unexpected security seed length")
+    return ((int.from_bytes(seed, "big") + addend) & 0xFFFFFFFF).to_bytes(4, "big")
 
 
 def module_choices(modules):
@@ -469,6 +480,11 @@ class DemoBridge:
             response = "5A9A0181C8F6303930313932100AE9827F46500602F102FF"
         elif ecu == 0x1F and request == GATEWAY_INSTALLATION:
             response = "5A9F11010100110303000517070601191F1A05FF"
+        elif request[0] == SECURITY_ACCESS:
+            if request[1] % 2:
+                response = "67 03 12 34 56 78"
+            else:
+                response = "67 04"
         else:
             service, parameter = request
             if request == IDENTIFICATION:
@@ -498,6 +514,7 @@ class Tester:
         self.payloads = {}
         self.labels = {}
         self.coding_labels = []
+        self.security_labels = []
         self.manual_profiles = {}
         self.cursor = 0
         self.status = tk.StringVar(value="Disconnected")
@@ -511,6 +528,9 @@ class Tester:
         self.gateway_revision = None
         self.gateway_coding_error = ""
         self.hardware_id = tk.StringVar()
+        self.security_level = tk.StringVar(value=SECURITY_LEVELS[0][0])
+        self.security_seed = tk.StringVar()
+        self.security_key = tk.StringVar()
         self.ecu = tk.StringVar(value="07 - Instrument cluster")
         self.ecu_choices = module_choices(DEFAULT_MODULES)
         self.gateway_list_loaded = False
@@ -552,10 +572,50 @@ class Tester:
         errors = ttk.Frame(self.tabs, padding=8)
         coding = ttk.Frame(self.tabs, padding=8)
         submodules = ttk.Frame(self.tabs, padding=8)
+        security = ttk.Frame(self.tabs, padding=8)
         self.tabs.add(measurements, text="Measurement blocks")
         self.tabs.add(errors, text="Error codes")
         self.tabs.add(coding, text="Coding")
         self.tabs.add(submodules, text="Submodules")
+        self.tabs.add(security, text="Security access")
+
+        security_bar = ttk.Frame(security)
+        security_bar.pack(fill="x")
+        ttk.Label(security_bar, text="Security level:").pack(side="left")
+        self.security_box = ttk.Combobox(
+            security_bar, textvariable=self.security_level, state="readonly", width=26,
+            values=[name for name, _ in SECURITY_LEVELS],
+        )
+        self.security_box.pack(side="left", padx=(6, 0))
+        self.seed_button = ttk.Button(security_bar, text="Request seed (27 03)", command=self.request_seed)
+        self.seed_button.pack(side="left", padx=8)
+        self.key_button = ttk.Button(security_bar, text="Send key (27 04)", command=self.send_key)
+        self.key_button.pack(side="left")
+        security_grid = ttk.Frame(security, padding=(0, 10, 0, 0))
+        security_grid.pack(fill="x")
+        for row, (title, variable) in enumerate((
+            ("Seed (hex):", self.security_seed), ("Key (hex):", self.security_key),
+        )):
+            ttk.Label(security_grid, text=title).grid(row=row, column=0, sticky="w", padx=(0, 6))
+            ttk.Entry(security_grid, textvariable=variable, state="readonly", width=40).grid(
+                row=row, column=1, sticky="w")
+        ttk.Label(security_grid, text="Addend (decimal):").grid(row=2, column=0, sticky="w", padx=(0, 6))
+        self.security_addend = tk.StringVar(value=str(SECURITY_KEY_ADDEND))
+        addend_entry = ttk.Entry(security_grid, textvariable=self.security_addend, width=40)
+        addend_entry.grid(row=2, column=1, sticky="w")
+        addend_entry.bind("<Return>", lambda _event: self.apply_security_addend())
+        self.security_constants = tk.StringVar()
+        ttk.Label(security, textvariable=self.security_constants, wraplength=680, justify="left").pack(
+            anchor="w", pady=(10, 0))
+        security_grid.columnconfigure(1, weight=1)
+        self.security_status = tk.StringVar(value="Security access not requested.")
+        ttk.Label(security, textvariable=self.security_status, wraplength=680).pack(
+            anchor="w", pady=(10, 0))
+        ttk.Label(security, wraplength=680, justify="left", text=(
+            "VW KWP2000 SecurityAccess (0x27). The tester requests the seed, adds the login "
+            "constant to the 32-bit big-endian seed and sends the key back. An all-zero seed "
+            "means the level is already unlocked."
+        )).pack(anchor="w", pady=(10, 0))
 
         self.submodule_status = tk.StringVar(value="Submodules not read.")
         ttk.Label(submodules, textvariable=self.submodule_status).pack(anchor="w", pady=(0, 6))
@@ -714,6 +774,7 @@ class Tester:
         self.workshop.set("")
         self.id_note.set("")
         self.hardware_id.set("")
+        self.reset_security()
         self.show_submodules([], "Submodules not read.")
         self.set_coding("")
         self.clear_dtc_results()
@@ -812,13 +873,15 @@ class Tester:
             else:
                 self.load_profile(path, manual=False)
 
-    def apply_profile(self, path, labels, coding, *, manual=False):
+    def apply_profile(self, path, labels, coding, security=None, *, manual=False):
         self.label_path, self.labels, self.coding_labels = path, labels, coding
+        self.security_labels = security or []
         if path is None:
             self.label_status.set("Read ECU ID to match an LBL")
         else:
             self.label_status.set(f"{'Manual' if manual else 'Matched'}: {path.name}")
         self.show_coding()
+        self.show_security_constants()
 
     def populate_blocks(self, *, clear_results=False):
         selected = self.blocks.selection()
@@ -885,7 +948,7 @@ class Tester:
 
     def load_profile(self, path, *, manual=True):
         try:
-            labels, coding = load_labels(path)
+            labels, coding, security = load_labels(path)
         except (OSError, UnicodeError, ValueError, csv.Error) as error:
             self.label_status.set(f"Could not load {path.name}: {error}")
             return False
@@ -893,8 +956,8 @@ class Tester:
             ecu = self.ecu.get().strip()
             if ecu != self.label_ecu:
                 self.label_ecu, self.label_part = ecu, None
-            self.manual_profiles[(ecu, self.label_part)] = (path, labels, coding)
-        self.apply_profile(path, labels, coding, manual=manual)
+            self.manual_profiles[(ecu, self.label_part)] = (path, labels, coding, security)
+        self.apply_profile(path, labels, coding, security, manual=manual)
         return True
 
     def insert_block(self, number):
@@ -921,7 +984,8 @@ class Tester:
         idle = self.pending is None and not self.polling
         self.ecu_box.configure(state="normal" if idle else "disabled")
         self.label_button.configure(state="normal" if idle else "disabled")
-        for button in (self.id_button, self.hw_button, self.dtc_button):
+        for button in (self.id_button, self.hw_button, self.dtc_button,
+                       self.seed_button, self.key_button):
             button.configure(state="normal" if self.ready and idle else "disabled")
         if self.bench:
             self.clear_button.configure(state="normal" if self.ready and idle else "disabled")
@@ -1057,6 +1121,74 @@ class Tester:
         ):
             self.send(*CLEAR_DTCS)
 
+    def security_level_value(self):
+        for name, level in SECURITY_LEVELS:
+            if name == self.security_level.get():
+                return level
+        return SECURITY_LEVELS[0][1]
+
+    def security_addend_value(self):
+        text = self.security_addend.get().strip()
+        if not text.isascii() or not text.isdecimal():
+            raise ValueError("Enter the login addend as a decimal number.")
+        return int(text)
+
+    def apply_security_addend(self):
+        try:
+            addend = self.security_addend_value()
+        except ValueError as error:
+            self.security_status.set(str(error))
+            return
+        self.security_seed.set("")
+        self.security_key.set("")
+        self.security_status.set(f"Login addend set to {addend}. Request a seed (27 03) to continue.")
+
+    def show_security_constants(self):
+        entries = []
+        for entry in self.security_labels:
+            match = re.fullmatch(r"([0-9]{1,10})\s*=\s*(.*)", entry)
+            if match:
+                value, description = match.groups()
+                entries.append((int(value), description.strip()))
+        if not entries:
+            self.security_constants.set("")
+            return
+        rendered = [f"{value} ({description})" if description else f"{value}" for value, description in entries]
+        if len(entries) == 1:
+            self.security_constants.set(f"LBL login constant: {rendered[0]}")
+        else:
+            self.security_constants.set("LBL login constants: " + "; ".join(rendered))
+
+    def request_seed(self):
+        level = self.security_level_value()
+        self.security_seed.set("")
+        self.security_key.set("")
+        if self.send(SECURITY_ACCESS, level):
+            self.security_status.set(f"Requesting security seed for level {level:02X}...")
+            self.status.set(f"Requesting security seed for level {level:02X}...")
+
+    def send_key(self):
+        level = self.security_level_value()
+        seed_text = self.security_seed.get().strip().replace(" ", "")
+        if not seed_text:
+            self.security_status.set("Request a seed first (27 03).")
+            return
+        try:
+            seed = bytes.fromhex(seed_text)
+        except ValueError:
+            self.security_status.set("The security seed is not valid hexadecimal.")
+            return
+        try:
+            addend = self.security_addend_value()
+            key = security_key(seed, addend)
+        except ValueError as error:
+            self.security_status.set(str(error))
+            return
+        self.security_key.set(key.hex(" ").upper())
+        if self.send(SECURITY_ACCESS, level + 1, *key):
+            self.security_status.set(f"Sending key for level {level:02X}: 27 {level + 1:02X} {key.hex(' ').upper()}")
+            self.status.set(f"Sending security key for level {level:02X}...")
+
     def send(self, service, *parameters):
         if not self.ready or self.pending is not None:
             self.status.set("The tester is not ready for a new request.")
@@ -1089,6 +1221,11 @@ class Tester:
             self.clear_dtc_results("Reading DTCs...")
         if service == 0x21:
             self.status.set(f"Reading block {parameters[0]:03d}...")
+        elif service == SECURITY_ACCESS:
+            if parameters[0] % 2:
+                self.status.set("Requesting security seed...")
+            else:
+                self.status.set("Sending security key...")
         else:
             self.status.set({
                 0x1A: "Reading ECU identification...",
@@ -1220,6 +1357,30 @@ class Tester:
                 self.show_dtcs(records)
                 prefix = "Clear acknowledged. " if verifying else ""
                 self.status.set(f"{prefix}ECU {self.last_ecu:02X} reported {len(records)} DTC(s).")
+            elif service == SECURITY_ACCESS and parameter % 2:
+                data = reply_data(payload, service, parameter)
+                self.security_seed.set(data.hex(" ").upper())
+                if not data or not any(data):
+                    self.security_key.set("00 00 00 00")
+                    self.security_status.set(f"Level {parameter:02X} already unlocked (all-zero seed).")
+                    self.status.set(f"Security level {parameter:02X} already unlocked.")
+                else:
+                    try:
+                        addend = self.security_addend_value()
+                    except ValueError:
+                        addend = SECURITY_KEY_ADDEND
+                    self.security_status.set(
+                        f"Seed received for level {parameter:02X}: {data.hex(' ').upper()}. "
+                        f"Key = seed + {addend}. Press Send key (27 04).")
+                    self.status.set(f"Security seed received for level {parameter:02X}.")
+            elif service == SECURITY_ACCESS:
+                data = positive_data(payload, service)
+                if len(data) > 2 or (data and data[0] != parameter):
+                    raise ValueError("Unexpected ECU reply")
+                self.security_status.set(
+                    f"Security access granted for level {parameter:02X}."
+                    + (f" Additional status byte 0x{data[1]:02X}." if len(data) == 2 else ""))
+                self.status.set(f"Security level {parameter:02X} unlocked.")
             elif request == HARDWARE_ID:
                 self.hardware_id.set("HW: " + hardware_part_number(reply_data(payload, service, parameter)))
                 self.status.set("Hardware part number received.")
@@ -1315,6 +1476,8 @@ class Tester:
                 self.gateway_coding_error = str(error)
             elif request == READ_DTCS:
                 self.clear_dtc_results(f"DTC read failed: {error}")
+            elif service == SECURITY_ACCESS:
+                self.security_status.set(f"Security access failed: {error}")
             elif service == 0x21:
                 self.payloads.pop(str(parameter), None)
                 self.set_block_values(str(parameter), str(error))
@@ -1336,6 +1499,11 @@ class Tester:
         self.dtc_list.delete(*self.dtc_list.get_children())
         self.dtc_detail.set("")
         self.dtc_status.set(message)
+
+    def reset_security(self):
+        self.security_seed.set("")
+        self.security_key.set("")
+        self.security_status.set("Security access not requested.")
 
     def show_dtcs(self, records):
         self.clear_dtc_results(
