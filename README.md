@@ -4,16 +4,19 @@ Diagnostics over BLE:
 The idea:
 - Implement a simple diagnostic tester for VAG cars which runs on Linux and MacOS
 - No wires, they are always failing... (BLE is now widely available, and new ESP32-S/Cx chips only have BLE, no classic anymore)
-- At least be able to read error codes and show measurement groups -> Later we can improve
+- At least be able to read error codes and show measurement groups -> Already outperformed
 - Support LBL files, since everyone has many LBL files already, right? :)
 
- -# Background:
- -# I had two old, but never unboxed KW36-FRDM boards sitting in the drawer for years waiting to use them for something useful.
- -# I also have several ESP32 boards and chips, they are great for many tasks, but unfortunately they only support simple CAN2.0. (works fine with older cars, pre ~2014)
- -# I have 2 old VAG cars at home, and few more in the family. 
- -# I also have several diagnostic tester options already, but none of them are working ony any OS other than Windows...
- -# I have a great experience in automotive area, and already available open-sourced KWP/VWTP code (see redFIS).
+<sub>
+ Background:<br>
+  I had two old, but never unboxed KW36-FRDM boards sitting in the drawer for years waiting to use them for something useful.<br>
+  I also have several ESP32 boards and chips, they are great for many tasks, but unfortunately they only support simple CAN2.0. (works fine with older cars, pre ~2014) <br>
+  I have 2 old VAG cars at home, and few more in the family. <br>
+  I also have several diagnostic tester options already, but none of them are working ony any OS other than Windows... <br>
+  I have a great experience in automotive area, and already available open-sourced KWP/VWTP code (see redFIS). <br>
+</sub>
 
+<br>
 <b> Picture about the current status:</b><br>
 <img src="https://github.com/tothpetiszilard/DoBLE/blob/main/media/screenshot1_macOS.jpg" alt="picture">
 
