@@ -1,0 +1,1 @@
+Simple 3D printable housing design for KW36-FRDM evaluation boards with holes for USB and diagnostic connector cables. Generated with OpenSCAD.
