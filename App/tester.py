@@ -30,6 +30,14 @@ SECURITY_LEVELS = (
 )
 SECURITY_KEY_ADDEND = 13861  # 0x3625, table 1 (03/04)
 SECURITY_KEY_ADDEND_TABLE2 = 53646  # 0xD18E, table 2 (05/06)
+SECURITY_ALGORITHMS = ("Addition (seed + addend)", "SA2 (dashFbl)")
+# Active SA2 array from tools/dashFbl.c (DashDiag_FblKey).
+SA2_DEFAULT = bytes.fromhex(
+    "814a256803814a0e87489cc5a38184a2a371e8824a0a87560a4b9c931a38d24749932849ac5d4a20"
+    "680c9303f6459a4a0d9391f2fa3f8703f941784a078287b83f11978149824a058736e40b3c680c824a07"
+    "87995013d46b0c81814a0893027a3d564a0182841268cd14814a0b9338e941a682875aa7855384099e70a"
+    "082494c"
+)
 CSV_HEADER = ["timestamp_utc", "ecu_hex", "did", "field_1", "field_2", "field_3", "field_4", "payload_hex"]
 APP_DIR = Path(__file__).resolve().parent
 LABEL_DIRS = (APP_DIR.parent, APP_DIR.parent / "LBL", APP_DIR / "profiles")
@@ -100,6 +108,84 @@ def security_key(seed, addend=SECURITY_KEY_ADDEND):
     if not 1 <= len(seed) <= 4:
         raise ValueError("Unexpected security seed length")
     return ((int.from_bytes(seed, "big") + addend) & 0xFFFFFFFF).to_bytes(4, "big")
+
+
+def parse_sa2(value):
+    if not isinstance(value, (bytes, bytearray)):
+        try:
+            value = bytes.fromhex(str(value).replace(" ", ""))
+        except ValueError:
+            raise ValueError("The SA2 program is not valid hexadecimal.") from None
+    if not value:
+        raise ValueError("The SA2 program is empty.")
+    return bytes(value)
+
+
+def sa2_key(seed, sa2):
+    # Port of DashDiag_FblKey() from tools/dashFbl.c.
+    if not 1 <= len(seed) <= 4:
+        raise ValueError("Unexpected security seed length")
+    sa2 = parse_sa2(sa2)
+    value = int.from_bytes(seed, "big")
+    carry = 0
+    stack = []  # (count, return_position)
+    pc = 0
+    for _ in range(10000):
+        if pc >= len(sa2):
+            raise ValueError("The SA2 program ended before 0x4C (READY).")
+        opcode = sa2[pc]
+        if opcode == 0x81:  # RSL: rotate left through carry
+            top = value >> 31
+            value = ((value << 1) & 0xFFFFFFFF) | top
+            carry = 1 if top else 0
+            pc += 1
+        elif opcode == 0x82:  # RSR: rotate right through carry
+            bottom = value & 1
+            value = (value >> 1) | (bottom << 31)
+            carry = 1 if bottom else 0
+            pc += 1
+        elif opcode in (0x93, 0x84, 0x87):  # ADD / SUB / XOR: 32-bit BE operand
+            if pc + 4 >= len(sa2):
+                raise ValueError("Truncated SA2 operand.")
+            operand = int.from_bytes(sa2[pc + 1:pc + 5], "big")
+            if opcode == 0x93:
+                carry = 1 if value + operand > 0xFFFFFFFF else 0
+                value = (value + operand) & 0xFFFFFFFF
+            elif opcode == 0x84:
+                carry = 1 if value < operand else 0
+                value = (value - operand) & 0xFFFFFFFF
+            else:
+                value ^= operand
+                carry = 0
+            pc += 5
+        elif opcode == 0x68:  # LOOP
+            if pc + 1 >= len(sa2):
+                raise ValueError("Truncated SA2 loop count.")
+            stack.append((sa2[pc + 1], pc + 2))
+            pc += 2
+        elif opcode == 0x49:  # NEXT
+            if not stack:
+                raise ValueError("SA2 NEXT without a matching LOOP.")
+            count, return_position = stack[-1]
+            if count <= 1:
+                stack.pop()
+                pc += 1
+            else:
+                stack[-1] = (count - 1, return_position)
+                pc = return_position
+        elif opcode == 0x4A:  # BCC
+            if pc + 1 >= len(sa2):
+                raise ValueError("Truncated SA2 branch offset.")
+            pc = pc + 2 if carry else pc + 1 + sa2[pc + 1] + 1
+        elif opcode == 0x6B:  # BRA
+            if pc + 1 >= len(sa2):
+                raise ValueError("Truncated SA2 branch offset.")
+            pc = pc + 1 + sa2[pc + 1] + 1
+        elif opcode == 0x4C:  # READY
+            return value.to_bytes(4, "big")
+        else:
+            raise ValueError(f"Illegal SA2 opcode 0x{opcode:02X} at position {pc}.")
+    raise ValueError("The SA2 program did not finish within 10000 steps.")
 
 
 def module_choices(modules):
@@ -538,6 +624,8 @@ class Tester:
         self.gateway_coding_error = ""
         self.hardware_id = tk.StringVar()
         self.security_level = tk.StringVar(value=SECURITY_LEVELS[0][0])
+        self.security_algorithm = tk.StringVar(value=SECURITY_ALGORITHMS[0])
+        self.security_sa2 = tk.StringVar(value=SA2_DEFAULT.hex(" ").upper())
         self.security_seed = tk.StringVar()
         self.security_key = tk.StringVar()
         self.ecu = tk.StringVar(value="07 - Instrument cluster")
@@ -607,11 +695,21 @@ class Tester:
             ttk.Label(security_grid, text=title).grid(row=row, column=0, sticky="w", padx=(0, 6))
             ttk.Entry(security_grid, textvariable=variable, state="readonly", width=40).grid(
                 row=row, column=1, sticky="w")
-        ttk.Label(security_grid, text="Addend (decimal):").grid(row=2, column=0, sticky="w", padx=(0, 6))
+        ttk.Label(security_grid, text="Key algorithm:").grid(row=2, column=0, sticky="w", padx=(0, 6))
+        self.security_algorithm_box = ttk.Combobox(
+            security_grid, textvariable=self.security_algorithm, state="readonly", width=40,
+            values=list(SECURITY_ALGORITHMS),
+        )
+        self.security_algorithm_box.grid(row=2, column=1, sticky="w")
+        self.security_algorithm_box.bind("<<ComboboxSelected>>", self.security_algorithm_changed)
+        ttk.Label(security_grid, text="Addend (decimal):").grid(row=3, column=0, sticky="w", padx=(0, 6))
         self.security_addend = tk.StringVar(value=str(SECURITY_KEY_ADDEND))
-        addend_entry = ttk.Entry(security_grid, textvariable=self.security_addend, width=40)
-        addend_entry.grid(row=2, column=1, sticky="w")
-        addend_entry.bind("<Return>", lambda _event: self.apply_security_addend())
+        self.security_addend_entry = ttk.Entry(security_grid, textvariable=self.security_addend, width=40)
+        self.security_addend_entry.grid(row=3, column=1, sticky="w")
+        self.security_addend_entry.bind("<Return>", lambda _event: self.apply_security_addend())
+        ttk.Label(security_grid, text="SA2 (hex):").grid(row=4, column=0, sticky="w", padx=(0, 6))
+        self.security_sa2_entry = ttk.Entry(security_grid, textvariable=self.security_sa2, width=40)
+        self.security_sa2_entry.grid(row=4, column=1, sticky="w")
         self.update_security_buttons()
         self.security_constants = tk.StringVar()
         ttk.Label(security, textvariable=self.security_constants, wraplength=680, justify="left").pack(
@@ -621,10 +719,12 @@ class Tester:
         self.security_status = tk.StringVar(value="Security access not requested.")
         ttk.Label(security, textvariable=self.security_status, wraplength=680).pack(
             anchor="w", pady=(10, 0))
+        self.security_algorithm_changed()
         ttk.Label(security, wraplength=680, justify="left", text=(
             "VW KWP2000 SecurityAccess (0x27). Unlock requests the seed and immediately "
-            "sends seed + the pre-filled addend as the key, so the seed cannot time out "
-            "waiting for a second button press. An all-zero seed means the level is "
+            "sends the computed key (seed + addend, or the SA2 algorithm "
+            "calculated with the entered SA2 hex-string), so the seed cannot time "
+            "out waiting for a second button press. An all-zero seed means the level is "
             "already unlocked and no key is sent."
         )).pack(anchor="w", pady=(10, 0))
 
@@ -1148,6 +1248,29 @@ class Tester:
             f"{security_addend_for(level)}. Press Unlock to request the seed and send the key."
         )
 
+    def security_algorithm_value(self):
+        return self.security_algorithm.get() if self.security_algorithm.get() in SECURITY_ALGORITHMS else SECURITY_ALGORITHMS[0]
+
+    def security_algorithm_changed(self, _event=None):
+        is_sa2 = self.security_algorithm_value() == SECURITY_ALGORITHMS[1]
+        self.security_addend_entry.configure(state="disabled" if is_sa2 else "normal")
+        self.security_sa2_entry.configure(state="normal" if is_sa2 else "disabled")
+        self.security_seed.set("")
+        self.security_key.set("")
+        self.security_status.set(
+            f"Key algorithm: {self.security_algorithm_value()}. "
+            + ("Enter the SA2 hex-string, then press Unlock."
+               if is_sa2 else "Press Unlock to request the seed and send the key.")
+        )
+
+    def security_sa2_value(self):
+        return parse_sa2(self.security_sa2.get())
+
+    def compute_security_key(self, seed):
+        if self.security_algorithm_value() == SECURITY_ALGORITHMS[1]:
+            return sa2_key(seed, self.security_sa2_value())
+        return security_key(seed, self.security_addend_value())
+
     def security_addend_value(self):
         text = self.security_addend.get().strip()
         if not text.isascii() or not text.isdecimal():
@@ -1209,8 +1332,7 @@ class Tester:
             self.security_status.set("The security seed is not valid hexadecimal.")
             return
         try:
-            addend = self.security_addend_value()
-            key = security_key(seed, addend)
+            key = self.compute_security_key(seed)
         except ValueError as error:
             self.security_status.set(str(error))
             return
@@ -1396,13 +1518,17 @@ class Tester:
                     self.security_status.set(f"Level {parameter:02X} already unlocked (all-zero seed).")
                     self.status.set(f"Security level {parameter:02X} already unlocked.")
                 else:
-                    try:
-                        addend = self.security_addend_value()
-                    except ValueError:
-                        addend = security_addend_for(parameter)
+                    if self.security_algorithm_value() == SECURITY_ALGORITHMS[1]:
+                        formula = "Key = SA2(seed)"
+                    else:
+                        try:
+                            addend = self.security_addend_value()
+                        except ValueError:
+                            addend = security_addend_for(parameter)
+                        formula = f"Key = seed + {addend}."
                     self.security_status.set(
                         f"Seed received for level {parameter:02X}: {data.hex(' ').upper()}. "
-                        f"Key = seed + {addend}.")
+                        f"{formula}")
                     self.status.set(f"Security seed received for level {parameter:02X}.")
                     if self.security_auto_key:
                         self.security_auto_key = False

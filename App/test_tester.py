@@ -13,7 +13,7 @@ from tester import (
     CLEAR_DTCS, DEFAULT_MODULES, GATEWAY_INSTALLATION, READ_DTCS, Tester,
     ascii_id, block_fields, decode_field, dtc_records, dtc_status_details,
     gateway_coding, hardware_part_number, installation_modules, module_choices,
-    positive_data, reply_data, security_addend_for, security_key, vag_dtc_code, vag_p_code,
+    positive_data, reply_data, sa2_key, security_addend_for, security_key, vag_dtc_code, vag_p_code,
     vw_identity_details, vw_software_id,
 )
 
@@ -212,6 +212,40 @@ class ReplyTests(unittest.TestCase):
             security_key(b"")
         with self.assertRaisesRegex(ValueError, "seed length"):
             security_key(bytes(5))
+
+    def test_sa2_key_matches_dashfbl_test_vectors(self):
+        # First commented SA2 array in tools/dashFbl.c (09D927750JE_1895.sgo).
+        sa2 = bytes.fromhex("68 03 81 93 54 41 4A 49 4A 05 87 53 41 4A 49 49 4C")
+        self.assertEqual(sa2_key(bytes.fromhex("06 06 06 07"), sa2).hex(" ").upper(), "E3 76 C3 C5")
+        self.assertEqual(sa2_key(bytes.fromhex("E9 29 EA 29"), sa2).hex(" ").upper(), "7E D3 F7 F4")
+        self.assertEqual(sa2_key(bytes.fromhex("0A 0B 0C 0D"), sa2).hex(" ").upper(), "10 E2 9E 9C")
+        self.assertEqual(sa2_key(bytes.fromhex("AB CD EF 00"), sa2).hex(" ").upper(), "AC 38 80 06")
+        with self.assertRaisesRegex(ValueError, "Illegal SA2 opcode"):
+            sa2_key(bytes.fromhex("01 02 03 04"), bytes.fromhex("FF 4C"))
+
+    def test_sa2_unlock_uses_user_supplied_sa2_hex(self):
+        try:
+            root = tk.Tk()
+        except tk.TclError as error:
+            self.skipTest(f"No Tk display: {error}")
+        root.withdraw()
+        tester = Tester(root, demo=True)
+        self.addCleanup(tester.exit)
+        tester.toggle_connection()
+        tester.read_events()
+        tester.security_algorithm.set("SA2 (dashFbl)")
+        tester.security_algorithm_changed()
+        self.assertEqual(str(tester.security_addend_entry.cget("state")), "disabled")
+        self.assertEqual(str(tester.security_sa2_entry.cget("state")), "normal")
+        tester.security_sa2.set("68 03 81 93 54 41 4A 49 4A 05 87 53 41 4A 49 49 4C")
+        with patch.object(tester.bridge, "send") as send:
+            tester.request_seed()
+            tester.bridge.events.put("OK 67 03 06 06 06 07")
+            tester.read_events()
+            self.assertIn("Key = SA2(seed)", tester.security_status.get())
+            tester.send_key()
+            send.assert_called_with(7, 0x27, 4, 0xE3, 0x76, 0xC3, 0xC5)
+            self.assertEqual(tester.security_key.get(), "E3 76 C3 C5")
 
     def test_dtc_codes_and_status_are_decoded(self):
         self.assertEqual(vag_dtc_code(0x023D), "00573")
