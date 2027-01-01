@@ -437,20 +437,22 @@ VAG KWP2000 ECUs implement **Adaptation**, **Basic Settings**, and **Output Test
 
 | Mode | Sub-selector | Enter | Step / Select / Test | Read / Poll | Save | Exit |
 |---|---|---|---|---|---|---|
-| **Adaptation** | `01 03` | `31 B8 00 00` then `31 B8 01 03` | Select ch: `31 B9 01 03 <ch>`<br>Test val: `31 B9 01 03 <val16_be>` | `31 BA 01 03` | `31 BB 01 03 <val16_be> <wsc6>` | `32 B8 01 03` |
-| **Output Test** | `01 02` | `31 B8 00 00` then `31 B8 01 02` | Activate / Advance: `31 B9 01 02` (2-press cycle) | `31 BA 01 02` | — | `32 B8 01 02` |
-| **Basic Setting** | `00 <grp>` | `31 B8 00 00` then `31 B8 00 <grp>` | — | `31 BA 00 <grp>` | — | `32 B8 00 <grp>` |
+| **Adaptation** | `01 03` | `31 B8 00 00` → `31 B8 01 03` (→ `31 BA 01 03`) | Select ch: `31 B9 01 03 <ch>`<br>Test val: `31 B9 01 03 <val16_be>` | `31 BA 01 03` | `31 BB 01 03 <val16_be> <wsc6>` | `32 B8 01 03` |
+| **Output Test (Seq)** | `01 02` | `31 B8 00 00` then `31 B8 01 02` | Activate / Advance: `31 B9 01 02` (2-press cycle) | `31 BA 01 02` | — | `32 B8 01 02` |
+| **Output Test (Sel)** | `01 07` | `31 B8 00 00` then `31 B8 01 07 <code16_be>` | Activate / Stop: `31 B9 01 07` | `31 BA 01 07` | — | `32 B8 01 07` |
+| **Basic Setting** | `00 <grp>` | `31 B8 00 00` then `31 B8 00 <grp>` | Step / Toggle: `31 B9 00 <grp>` | `31 BA 00 <grp>` | `31 BB 00 <grp>` | `32 B8 00 <grp>` |
 
 - **Adaptation Read (`71 BA 01 03 ...`) response body** (after `0x71`):
-  `BA 01 03 <status> 03 <val_hi> <val_lo> [0x04 <formula> <A> <B> ...]`
-  - `value = (val_hi << 8) | val_lo`
-  - If byte 7 is `0x04`, bytes `8..10` are a standard 3-byte measuring-block `(formula, A, B)` triple.
-  - Many ECUs require `0x27 0x03/0x04` Security Access before `31 B9 01 03 <ch>`.
+  - Initial readiness handshake on 8P clusters (`phase 1 → 2`, required before `31 B9 01 03 <ch>`): `BA 01 03 81` (tolerate `7F 31 22` on ECUs that do not use it).
+  - Channel / tested value reply: `BA 01 03 <status> 03 <val_hi> <val_lo> [<len_incl_self> <formula> <A> <B> ...] [FF]`.
+  - `value = (val_hi << 8) | val_lo`. Optional measurement cells use length-including-self (`0x04` for 1 cell, `0x07` for 2, `0x0A` for 3, `0x0D` for 4) and may end with `0xFF`.
+  - On 8P clusters, `31 BB 01 03 <val16_be> <wsc6>` requires testing `<val16_be>` (`31 B9` + `31 BA`) first and a non-zero 6-byte WSC. Many channels require `0x27 0x03/0x04` Security Access before `31 B9 01 03 <ch>`.
 - **Basic Setting Read (`71 BA 00 <grp> <status> ...`) response body**:
-  - Bytes `4..end` (after `BA 00 <grp> <status>`) are standard 3-byte `(formula, A, B)` measuring-block triples (strip trailing `0x25` pad cells).
-- **Output Test Read (`71 BA 01 02 ...`) response body**:
-  - State record when `body[3] == 0x03 && body[4] == 0x03`: 16-bit VAG component code at `(body[5] << 8) | body[6]`.
-  - End-of-list sentinel on EDC16: `0x04AB`. Each actuator uses two `31 B9 01 02` calls: first activates it, second advances to the next.
+  - Bytes `4..end` (after `BA 00 <grp> <status>`) are standard 3-byte `(formula, A, B)` measuring-block triples (strip trailing `25 00 00` pad cells).
+- **Output Test Read (`71 BA 01 02 ...` / `71 BA 01 07 ...`) response body**:
+  - **Component selected / ready** (`phase 1/2/5`): `BA 01 <02|07> <status: 0x09 or 0x03> 03 <code_hi> <code_lo> [FF]` → 16-bit VAG component code `(body[5] << 8) | body[6]` (`0x04AB` = end of output tests).
+  - **Actuator actively running** (`phase 3/4`, after 1st `31 B9` press): `BA 01 <02|07> <status: 0x02 or 0x04> <formula> <A> <B> ...` (e.g. `71 BA 01 02 02 25 00 00` on 8P cluster) — no `0x03 <code16>` header; retain the active component code. Reading `31 BA` in `phase 3` advances the ECU to `phase 4` so the 2nd `31 B9` press stops/advances the actuator.
+  - `32 B8 01 02` / `32 B8 01 07` may append a status byte (e.g. `72 B8 01 02 62`).
 
 ### 3.8 Security Access (`0x27`)
 

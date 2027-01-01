@@ -7,14 +7,19 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
-from labels import decode_coding, find_label_file, load_labels
+from labels import (
+    decode_coding, decode_long_coding, find_label_file, load_label_profile,
+    load_labels, parse_coding_sections, replace_coding_digits,
+)
 
 from tester import (
-    CLEAR_DTCS, DEFAULT_MODULES, GATEWAY_INSTALLATION, READ_DTCS, Tester,
-    ascii_id, block_fields, decode_field, dtc_records, dtc_status_details,
-    gateway_coding, hardware_part_number, installation_modules, module_choices,
-    positive_data, reply_data, sa2_key, security_addend_for, security_key, vag_dtc_code, vag_p_code,
-    vw_identity_details, vw_software_id,
+    CLEAR_DTCS, DEFAULT_MODULES, GATEWAY_INSTALLATION, OUTPUT_TEST_END, READ_DTCS, Tester,
+    adaptation_read_reply, ascii_id, basic_setting_reply, block_fields, coding_write_reply,
+    decode_field, dtc_records, dtc_status_details, gateway_coding, hardware_part_number,
+    installation_modules, long_coding_record, module_choices, output_test_reply,
+    pack_workshop_id, parse_session_id, positive_data, reply_data, routine_reply,
+    sa2_key, security_addend_for, security_key, session_reply, short_coding_record,
+    unpack_workshop_id, vag_dtc_code, vag_p_code, vw_identity_details, vw_software_id,
 )
 
 
@@ -474,8 +479,13 @@ class DemoGUI(unittest.TestCase):
         root.withdraw()
         tester = Tester(root, demo=True)
         self.addCleanup(tester.exit)
-        self.assertEqual([tester.tabs.tab(tab, "text") for tab in tester.tabs.tabs()],
-                         ["Measurement blocks", "Error codes", "Coding", "Submodules", "Security access"])
+        self.assertEqual(
+            [tester.tabs.tab(tab, "text") for tab in tester.tabs.tabs()],
+            [
+                "Measurement blocks", "Error codes", "Coding", "Submodules",
+                "Security access", "Adaptation", "Basic settings", "Output tests",
+            ],
+        )
         tester.toggle_connection()
         tester.read_events()
         tester.send(*READ_DTCS)
@@ -800,6 +810,336 @@ class DemoGUI(unittest.TestCase):
         self.assertTrue(tester.blocks.exists("50"))
         tester.toggle_polling()
         self.assertIsNone(tester.poll_timer)
+
+    def test_session_change_and_stop_session(self):
+        self.assertEqual(parse_session_id("89 - VAG Standard Diagnostic"), 0x89)
+        self.assertEqual(parse_session_id("0x84"), 0x84)
+        self.assertEqual(parse_session_id("83"), 0x83)
+        with self.assertRaises(ValueError):
+            parse_session_id("1FF")
+        self.assertEqual(session_reply(bytes.fromhex("50 85 01"), 0x85), (0x85, b"\x01"))
+        with self.assertRaisesRegex(ValueError, "session"):
+            session_reply(bytes.fromhex("50 89"), 0x85)
+
+        try:
+            root = tk.Tk()
+        except tk.TclError as error:
+            self.skipTest(f"No Tk display: {error}")
+        root.withdraw()
+        tester = Tester(root, demo=True)
+        self.addCleanup(tester.exit)
+        tester.toggle_connection()
+        tester.read_events()
+        with patch.object(tester.bridge, "send", wraps=tester.bridge.send) as send:
+            tester.session.set("85 - Programming (Bootloader)")
+            tester.change_session()
+            send.assert_called_with(7, 0x10, 0x85)
+            tester.read_events()
+            self.assertIn("0x85", tester.active_session.get())
+            self.assertIn("01", tester.active_session.get())
+            tester.stop_session()
+            send.assert_called_with(7, 0x20)
+            tester.read_events()
+            self.assertIn("stopped", tester.active_session.get())
+
+    def test_wsc_codec_and_coding_write_flow(self):
+        packed = pack_workshop_id(45678, 345, 987654)
+        self.assertEqual(packed, bytes.fromhex("78 90 32 B2 B2 6E"))
+        self.assertEqual(unpack_workshop_id(packed), (45678, 345, 987654))
+        with self.assertRaises(ValueError):
+            pack_workshop_id(131072, 0, 0)
+        with self.assertRaises(ValueError):
+            pack_workshop_id(0, 1024, 0)
+        with self.assertRaises(ValueError):
+            pack_workshop_id(0, 0, 1048576)
+
+        rec = short_coding_record(4003, b"\xb0110", bytes.fromhex("08 79 71 BD 38 DD"))
+        self.assertEqual(len(rec), 14)
+        self.assertEqual(rec, bytes.fromhex("08 79 71 BD 38 DD B0 31 31 30 03 00 0F A3"))
+        self.assertEqual(coding_write_reply(bytes.fromhex("7B 9A")), b"")
+        with self.assertRaises(ValueError):
+            coding_write_reply(bytes.fromhex("7B 9B"))
+        self.assertEqual(replace_coding_digits("0004003", "xxxxxx?", 8), "0004008")
+        self.assertEqual(replace_coding_digits("0004003", "??xxx", 36), "0036003")
+
+        try:
+            root = tk.Tk()
+        except tk.TclError as error:
+            self.skipTest(f"No Tk display: {error}")
+        root.withdraw()
+        tester = Tester(root, demo=True)
+        self.addCleanup(tester.exit)
+        tester.coding_reinit_ms = 5000
+        tester.toggle_connection()
+        tester.read_events()
+
+        # Verify flagged SW bytes on older cluster are preserved in 3B 9A write.
+        with patch.object(tester.bridge, "send") as send:
+            tester.read_id()
+            tester.finish_read("OK", OLDER_CLUSTER_ID.hex())
+            self.assertTrue(tester.coding_writable())
+            self.assertEqual(tester.new_coding.get(), "0004003")
+            tester.new_coding.set("0004008")
+            with patch("tester.messagebox.askyesno", return_value=True):
+                tester.write_coding()
+            expected_pdu = (0x3B, 0x9A, *bytes.fromhex("08 79 71 BD 38 DD B0 31 31 30 03 00 0F A8"))
+            send.assert_called_with(7, *expected_pdu)
+            tester.finish_read("OK", "7B 9A")
+            self.assertIsNotNone(tester.coding_timer)
+            self.assertIn("7B 9A", tester.coding_status.get())
+            tester.root.after_cancel(tester.coding_timer)
+            tester.reverify_coding()
+            send.assert_called_with(7, 0x1A, 0x9B)
+            tester.finish_read("OK", OLDER_CLUSTER_ID.hex())
+
+        # Verify full DemoBridge roundtrip on Engine 01.
+        tester.ecu.set("01 - Engine")
+        tester.reset_blocks()
+        tester.read_id()
+        tester.read_events()
+        self.assertEqual(tester.coding, "0000172")
+        tester.new_coding.set("0000072")
+        tester.wsc_var.set("45678")
+        tester.importer_var.set("345")
+        tester.equipment_var.set("987654")
+        with patch("tester.messagebox.askyesno", return_value=True):
+            tester.write_coding()
+        tester.read_events()
+        tester.root.after_cancel(tester.coding_timer)
+        tester.reverify_coding()
+        tester.read_events()
+        self.assertEqual(tester.coding, "0000072")
+        self.assertEqual(tester.workshop.get(), "45678 345 987654")
+
+    def test_lbl_profile_loads_adaptation_basic_output_and_redirect(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "8P-17.lbl").write_text(
+                "REDIRECT,8P0-920-932-SPECIAL.lbl,8P0-920-932-?\n", encoding="utf-8",
+            )
+            target = root / "8P0-920-932-SPECIAL.lbl"
+            target.write_text(
+                "A003,0,Consumption Correction\n"
+                "A003,1,Current,Consumption\n"
+                "A003,6,Standard Value: 100 %\\nRange: 85...115 %\n"
+                "B060,0,Steering Angle Zero\n"
+                "B060,1,Adjustment,Status\n"
+                "T666,Chime/Buzzer/Gong\n"
+                "T1298,Instrument Cluster Lamp Test\n"
+                "L01,11463 = Cruise Control Activation\n"
+                "LC,01,4~7,10,Right-Hand-Drive\n"
+                "LC,00,2,Auto-Lock active\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(find_label_file("8P0920932K", (root,), workshop=0x17), target)
+            profile = load_label_profile(target)
+            self.assertEqual(profile.adaptations[3].title, "Consumption Correction")
+            self.assertEqual(profile.adaptations[3].fields[1], ("Current Consumption", ""))
+            self.assertIn("Range: 85...115 %", profile.adaptations[3].notes[0])
+            self.assertEqual(profile.basic_settings[60].title, "Steering Angle Zero")
+            self.assertEqual(profile.output_tests, {666: "Chime/Buzzer/Gong", 1298: "Instrument Cluster Lamp Test"})
+            self.assertEqual(profile.login, ["11463 = Cruise Control Activation"])
+            self.assertEqual(
+                decode_long_coding("0418", profile.long_coding),
+                ["Byte 01 bits 4-7 (0x10): Right-Hand-Drive", "Byte 00 bit 2: Auto-Lock active"],
+            )
+
+    def test_adaptation_read_test_save_and_exit_sequences(self):
+        state = adaptation_read_reply(bytes.fromhex("71 BA 01 03 01 03 00 64 04 05 0A B9"))
+        self.assertEqual((state.status, state.value), (1, 100))
+        self.assertEqual(state.fields[0], "85 \N{DEGREE SIGN}C")
+        ready = adaptation_read_reply(bytes.fromhex("71 BA 01 03 81"))
+        self.assertEqual((ready.status, ready.value), (0x81, None))
+
+        try:
+            root = tk.Tk()
+        except tk.TclError as error:
+            self.skipTest(f"No Tk display: {error}")
+        root.withdraw()
+        tester = Tester(root, demo=True)
+        self.addCleanup(tester.exit)
+        tester.toggle_connection()
+        tester.read_events()
+
+        # Verify preamble NRC 0x22 tolerance and initial 81 handshake before channel select.
+        sent = []
+        tester.bridge.send = lambda ecu, *req: sent.append((ecu, req))
+        tester.adapt_channel_var.set("3")
+        tester.read_adaptation()
+        self.assertEqual(sent[-1], (7, (0x31, 0xB8, 0x00, 0x00)))
+        tester.finish_read("OK", "7F 31 22")
+        self.assertEqual(sent[-1], (7, (0x31, 0xB8, 0x01, 0x03)))
+        tester.finish_read("OK", "71 B8 01 03")
+        self.assertEqual(sent[-1], (7, (0x31, 0xBA, 0x01, 0x03)))
+        tester.finish_read("OK", "71 BA 01 03 81")
+        self.assertEqual(sent[-1], (7, (0x31, 0xB9, 0x01, 0x03, 3)))
+        tester.finish_read("OK", "71 B9 01 03")
+        self.assertEqual(sent[-1], (7, (0x31, 0xBA, 0x01, 0x03)))
+        tester.finish_read("OK", "71 BA 01 03 82 03 00 64 04 36 00 64 FF")
+        self.assertEqual(tester.adapt_stored_var.get(), "100  (0x0064)")
+        self.assertEqual(tester.adapt_new_var.get(), "100")
+        self.assertEqual(tester.adapt_cards[0].cget("text"), "100 count")
+
+        # Test value then save value (already in adaptation mode on channel 3).
+        sent.clear()
+        tester.adapt_new_var.set("105")
+        tester.test_adaptation()
+        self.assertEqual(sent[-1], (7, (0x31, 0xB9, 0x01, 0x03, 0x00, 0x69)))
+        tester.finish_read("OK", "71 B9 01 03")
+        tester.finish_read("OK", "71 BA 01 03 82 03 00 69 FF")
+        self.assertEqual(tester.adapt_stored_var.get(), "105  (0x0069)")
+
+        sent.clear()
+        tester.set_wsc_inputs(45678, 345, 987654)
+        with patch("tester.messagebox.askyesno", return_value=True):
+            tester.save_adaptation()
+        self.assertEqual(
+            sent[-1],
+            (7, (0x31, 0xBB, 0x01, 0x03, 0x00, 0x69, *bytes.fromhex("78 90 32 B2 B2 6E"))),
+        )
+        tester.finish_read("OK", "71 BB 01 03")
+        tester.finish_read("OK", "71 BA 01 03 05 03 00 69 FF")
+        self.assertEqual(tester.adapt_stored_var.get(), "105  (0x0069)")
+
+        sent.clear()
+        tester.exit_adaptation()
+        self.assertEqual(sent[-1], (7, (0x32, 0xB8, 0x01, 0x03)))
+        tester.finish_read("OK", "72 B8 01 03")
+        self.assertIsNone(tester.active_routine)
+
+    def test_basic_settings_and_output_tests_with_lbl(self):
+        bs = basic_setting_reply(
+            bytes.fromhex("71 BA 00 3C 02 01 32 50 25 00 02 25 00 00 25 00 00"), 0x3C,
+        )
+        self.assertEqual((bs.group, bs.status), (60, 2))
+        self.assertEqual(bs.fields, ("800 rpm", "ADP OK", "", ""))
+
+        ot_end = output_test_reply(bytes.fromhex("71 BA 01 02 03 03 04 AB"))
+        self.assertTrue(ot_end.ended)
+        self.assertEqual(ot_end.code, OUTPUT_TEST_END)
+
+        # Live 8P cluster active-actuation reply: 71 BA 01 02 02 25 00 00
+        ot_running = output_test_reply(bytes.fromhex("71 BA 01 02 02 25 00 00"))
+        self.assertEqual((ot_running.status, ot_running.code, ot_running.active, ot_running.ended),
+                         (0x02, None, True, False))
+        ot_selected = output_test_reply(bytes.fromhex("71 BA 01 02 09 03 04 7E FF"))
+        self.assertEqual((ot_selected.status, ot_selected.code, ot_selected.active),
+                         (0x09, 0x047E, False))
+        with self.assertRaisesRegex(ValueError, "Unexpected output test reply"):
+            output_test_reply(bytes.fromhex("71 BA 01 02 02 AA"))
+
+        try:
+            root = tk.Tk()
+        except tk.TclError as error:
+            self.skipTest(f"No Tk display: {error}")
+        root.withdraw()
+        tester = Tester(root, demo=True)
+        self.addCleanup(tester.exit)
+        tester.toggle_connection()
+        tester.read_events()
+
+        with TemporaryDirectory() as directory:
+            lbl = Path(directory) / "cluster.lbl"
+            lbl.write_text(
+                "B060,0,Steering Angle Adjustment\n"
+                "B060,4,Adjustment Status\n"
+                "T666,Chime/Buzzer/Gong\n"
+                "T694,Switch and Instrument Lighting\n",
+                encoding="utf-8",
+            )
+            self.assertTrue(tester.load_profile(lbl))
+
+        # Basic settings read -> step (ON/OFF/Next) -> write/save -> stop in DemoBridge
+        tester.basic_group_var.set("60")
+        tester.read_basic_setting()
+        tester.read_events()
+        self.assertEqual(tester.basic_cards[3].cget("text"), "Test OFF")
+        tester.step_basic_setting()
+        tester.read_events()
+        self.assertEqual(tester.basic_cards[3].cget("text"), "ADP OK")
+        tester.step_basic_setting()
+        tester.read_events()
+        self.assertEqual(tester.basic_cards[3].cget("text"), "Test OFF")
+        tester.write_basic_setting()
+        tester.read_events()
+        self.assertEqual(tester.basic_cards[3].cget("text"), "ADP OK")
+        tester.stop_basic_setting()
+        tester.read_events()
+        self.assertIn("stopped", tester.basic_status_var.get())
+
+        # Output test start -> 2-press cycle -> selective activation (01 07) -> stop in DemoBridge
+        with TemporaryDirectory() as directory:
+            unknown_log = Path(directory) / "unknown-replies.jsonl"
+            with patch("tester.UNKNOWN_REPLY_LOG", unknown_log):
+                tester.demo = False
+                tester.start_output_test()
+                tester.read_events()
+                self.assertIn("Chime/Buzzer/Gong", tester.output_current_var.get())
+                self.assertEqual(tester.output_list.selection(), ("666",))
+                tester.activate_output_test()  # Press 1: activates 666 -> 71 BA 01 02 02 25 00 00
+                tester.read_events()
+                self.assertIn("Chime/Buzzer/Gong", tester.output_current_var.get())
+                self.assertIn("ACTIVE", tester.output_current_var.get())
+                self.assertFalse(unknown_log.exists())
+                tester.activate_output_test()  # Press 2: stops 666 & advances to 694
+                tester.read_events()
+                self.assertIn("Switch and Instrument Lighting", tester.output_current_var.get())
+                self.assertEqual(tester.output_list.selection(), ("694",))
+                tester.output_code_var.set("694")
+                tester.activate_selected_output_test()  # Enters & activates 01 07 02 B6
+                tester.read_events()
+                self.assertEqual(tester.active_routine, ("output_selective", 7))
+                self.assertIn("Switch and Instrument Lighting", tester.output_current_var.get())
+                self.assertIn("ACTIVE", tester.output_current_var.get())
+                tester.activate_output_test()  # Second 31 B9 01 07 stops selective test -> 04 AB
+                tester.read_events()
+                self.assertIn("0x04AB", tester.output_current_var.get())
+                tester.stop_output_test()
+                tester.read_events()
+                self.assertEqual(tester.output_current_var.get(), "Stopped")
+                self.assertFalse(unknown_log.exists())
+                tester.demo = True
+
+    def test_interactive_lbl_coding_assistant_updates_new_coding_and_preview(self):
+        try:
+            root = tk.Tk()
+        except tk.TclError as error:
+            self.skipTest(f"No Tk display: {error}")
+        root.withdraw()
+        tester = Tester(root, demo=True)
+        self.addCleanup(tester.exit)
+        tester.toggle_connection()
+        tester.read_events()
+        with patch.object(tester.bridge, "send"):
+            tester.read_id()
+            tester.finish_read("OK", OLDER_CLUSTER_ID.hex())
+        with TemporaryDirectory() as directory:
+            lbl = Path(directory) / "cluster.lbl"
+            lbl.write_text(
+                "C01,??xxx: Equipment\n"
+                "C02,+04 = Manual Transmission\n"
+                "C03,+32 = AFS\n"
+                "C04,xx?xx: Country\n"
+                "C05,0 = Germany / 1 = Rest of World\n"
+                "C06,xxxxxx?: Illumination\n"
+                "C07,0 = Needles Off / 3 = Needles and Scales On\n"
+                "C08,+5 = Washer Fluid Warning\n",
+                encoding="utf-8",
+            )
+            self.assertTrue(tester.load_profile(lbl))
+        self.assertEqual(len(tester.coding_section_controls), 3)
+        # Toggle +04 and +32 flags -> 36 in ??xxx
+        _, equip_sec, flag_vars, _ = tester.coding_section_controls[0]
+        flag_vars[0][1].set(True)
+        flag_vars[1][1].set(True)
+        tester._apply_bitflag_section(equip_sec, flag_vars)
+        self.assertEqual(tester.new_coding.get(), "0036003")
+        self.assertIn("Proposed coding (0036003):", tester.coding_report.get("1.0", "end-1c"))
+        # Toggle +5 Washer Fluid Warning on xxxxxx? (3 + 5 = 8)
+        _, illum_sec, choice_var, flag_pair = tester.coding_section_controls[2]
+        flag_pair[1].set(True)
+        tester._apply_choice_section(illum_sec, choice_var, flag_pair)
+        self.assertEqual(tester.new_coding.get(), "0036008")
 
 
 if __name__ == "__main__":

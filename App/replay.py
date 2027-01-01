@@ -225,8 +225,11 @@ class ReplayTester(Tester):
 
     def update_controls(self):
         super().update_controls()
-        for control in (self.connect_button, self.ecu_box, self.hw_button, self.dtc_button,
-                        self.unlock_button, self.poll_button, self.log_button):
+        for control in (
+            self.connect_button, self.ecu_box, self.session_box,
+            self.poll_button, self.log_button,
+            *(w for w in self.live_action_widgets if w is not self.id_button),
+        ):
             control.configure(state="disabled")
 
     def toggle_connection(self):

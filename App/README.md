@@ -82,19 +82,29 @@ the diagnostic session, then forwards the PC-requested identification records
 without caching them. An interrupted or malformed sequence is reported as an
 error, not as a complete list. Older firmware only returns the parent record.
 
-Open the **Coding** tab after reading the ECU ID to decode the current short coding
-using the selected LBL's `Cxx` records. The tab shows the decoded values and
-the original label definitions, flags unrecognized values, and does not send
-any requests or write coding. Use **Load LBL...** if the current file has no
-coding definitions or does not match the ECU.
+Use the top **Diag session (`0x10`)** bar to switch KWP2000 diagnostic sessions
+(`0x89` VAG Standard Diagnostic, `0x81` Standard/Default, `0x83` End-of-Line,
+`0x84` Special/Memory Read, `0x85` Programming, `0x86` Extended/Engineering, or
+any custom hex byte `00–FF`), or click **End (`0x20`)** to stop the active
+session. **Load LBL...** is also available in the persistent ECU header across
+all tabs.
+
+Open the **Coding** tab after reading the ECU ID to decode the current short
+coding (`Cxx` records) or long coding (`LC` records when present in a plaintext
+LBL), edit **New coding** and packed **WSC / Importer / Equipment** values (or
+use the interactive **LBL Coding Assistant** controls), preview the exact
+`3B 9A` PDU, and click **Write Coding (3B 9A)...**. After confirmation and a
+`7B 9A` reply, the tester waits 3 seconds for ECU re-initialization and
+automatically re-reads `1A 9B` to verify the stored coding.
 
 For gateway `1K0 907 530 P`, enter `1F` as the TP2.0 address (not VCDS
 address `19`) and click **Read ECU ID**. When the ID indicates long coding,
 the tester reads `1A 9A` for the nine coding bytes and WSC. Open **Coding**
-to inspect hex and binary values without an LBL. The plaintext `1K-19.lbl`
+to inspect hex and binary values without an LBL (or decode `LC` entries when a
+plaintext LBL has them). The plaintext `1K-19.lbl`
 is a redirect index: it confirms the nine-byte format for this part and
 points to `1K0-907-530-V3.clb`, but contains no bit descriptions. The tester
-does not read encrypted CLB files or display named long-coding options.
+does not read encrypted CLB files.
 After a gateway ID read, the tester also requests its `1A 9F` installation list.
 The selector then shows coded modules using the TP2 IDs supplied by the gateway;
 these reflect gateway coding, not a live presence check. Unknown workshop
@@ -116,7 +126,7 @@ response received through the bridge is presented as a DTC list.
 Read, clear and readback were verified on cluster `07` (`8P0920932G`, `0090`).
 Engine `01` has not been tested live. The service bytes are for VW KWP2000 over
 TP2.0, not the K-line protocol used by [KLineKWP1281Lib](https://github.com/domnulvlad/KLineKWP1281Lib/).
-Coding writes and flash/ROM/EEPROM access are not implemented.
+Flash/ROM/EEPROM programming services are not implemented.
 
 On the **Security access** tab, a single **Unlock** button sends the KWP2000
 SecurityAccess seed request and, immediately on its reply, sends the login key
@@ -126,9 +136,28 @@ and no key is sent. Supported levels are adaptation/readout (`03`/`04`, addend
 `13861` / `0x3625`), table 2 (`05`/`06`, state `0x14`, addend `53646` / `0xD18E`,
 per `docs/seedandkey.md`) and programming (`01`/`02`). The addend defaults per
 level but can be edited in the **Addend** field. When
-the loaded LBL file lists security records (`Sxx,<constant> = <description>`),
-the tester displays them next to the field; the manual input remains available
-in parallel.
+the loaded LBL file lists security or login records (`Sxx` / `Lxx`),
+the tester displays them with quick-apply buttons next to the manual input.
+
+The **Adaptation**, **Basic settings**, and **Output tests** tabs implement the
+VAG KWP2000 `0x31 B8/B9/BA/BB` and `0x32 B8` routine family:
+- **Adaptation (`01 03`)**: Lists `A<ch>` channels and documentation from the
+  loaded LBL, reads any channel `0–255` (`31 B8 00 00` → `31 B8 01 03` →
+  `31 B9 01 03 <ch>` → `31 BA 01 03`) including optional `0x04` live measurement
+  triples, tests temporary values (`31 B9 01 03 <val16>`), saves values with
+  packed 6-byte WSC (`31 BB 01 03 <val16> <wsc6>`) after confirmation, and exits
+  via `32 B8 01 03`. Unlock Security Access first on channels that require it.
+- **Basic settings (`00 <grp>`)**: Lists `B<grp>` groups and specifications from
+  the loaded LBL, enters and reads any group `0–255` (`31 B8 00 <grp>` +
+  `31 BA 00 <grp>`) with optional live polling, supports **ON / OFF / Next**
+  (`31 B9 00 <grp>`) and **Write / Save** (`31 BB 00 <grp>`) with optional hex
+  parameter bytes, and exits via `32 B8 00 <grp>`.
+- **Output tests (`01 02` / `01 07`)**: Lists `T<code>` actuator names from the
+  loaded LBL, starts sequential output testing (`31 B8 01 02`), steps the 2-press
+  actuator cycle (`31 B9 01 02`), supports selective component activation via
+  `31 B8 01 07 <code16>` / `31 B9 01 07`, reads/polls both component-selection
+  replies (`09 03 <code16> FF`) and active-actuation replies (`02 25 00 00`,
+  detecting the `0x04AB` end sentinel), and stops via `32 B8 01 02` / `01 07`.
 
 The Engine (`01`) and Instrument Cluster (`07`) presets and suggested
 blocks are based on the 8P bench setup. Other ECUs may not support all
@@ -142,17 +171,16 @@ Complete raw payloads are available in the CSV log.
 **Read ECU ID** selects an LBL by the ECU's software part number, not its
 diagnostic address. It looks in the repository root, `LBL/`, and `App/profiles/`
 for a part-number filename such as `8P0-920-932-G.lbl` (spaces, hyphens, and
-case don't matter). Known aliases are tried if there is no exact filename
-match: the 8P `930` cluster family uses MY7, while `932` and `8P0 920 931 E`
+case don't matter), `REDIRECT` index entries when present, and verified aliases:
+the 8P `930` cluster family uses MY7, while `932` and `8P0 920 931 E`
 use MY8. The 8P_Dash BMM engine (`03G 906 021 JH`) uses `03G-906-021-BMM.lbl`
 if present, otherwise the bundled [8P_Dash BMM profile](profiles/03G-906-021-BMM-8P-Dash.lbl).
 
 If there is no match, or you want a different file, use **Load LBL...**.
 A manual selection overrides the automatic match for that software part
-number during the current run. LBL groups become selectable blocks, and the
-live display pairs field names and notes with values. LBL files describe
-the fields; the ECU's payload still determines numeric conversion. Adaptation,
-coding, and redirect-only files are not used to send diagnostic commands.
+number during the current run. Loaded LBL files populate measurement blocks,
+adaptation channels (`Axxx`), basic settings (`Bxxx`), coding (`Cxx`/`LC`),
+security/login constants (`Sxx`/`Lxx`), and output test component names (`Txxxx`).
 
 Demo mode works on any supported platform without Bluetooth:
 
