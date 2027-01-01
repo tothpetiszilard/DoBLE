@@ -7,12 +7,12 @@ The idea:
 - At least be able to read error codes and show measurement groups -> Later we can improve
 - Support LBL files, since everyone has many LBL files already, right? :)
 
-Background:
-I had two old, but never unboxed KW36-FRDM boards sitting in the drawer for years waiting to use them for something useful.
-I also have several ESP32 boards and chips, they are great for many tasks, but unfortunately they only support simple CAN2.0. (works fine with older cars, pre ~2014)
-I have 2 old VAG cars at home, and few more in the family. 
-I also have several diagnostic tester options already, but none of them are working ony any OS other than Windows...
-I have a great experience in automotive area, and already available open-sourced KWP/VWTP code (see redFIS).
+ -# Background:
+ -# I had two old, but never unboxed KW36-FRDM boards sitting in the drawer for years waiting to use them for something useful.
+ -# I also have several ESP32 boards and chips, they are great for many tasks, but unfortunately they only support simple CAN2.0. (works fine with older cars, pre ~2014)
+ -# I have 2 old VAG cars at home, and few more in the family. 
+ -# I also have several diagnostic tester options already, but none of them are working ony any OS other than Windows...
+ -# I have a great experience in automotive area, and already available open-sourced KWP/VWTP code (see redFIS).
 
 <b> Picture about the current status:</b><br>
 <img src="https://github.com/tothpetiszilard/DoBLE/blob/main/media/screenshot1_macOS.jpg" alt="picture">
