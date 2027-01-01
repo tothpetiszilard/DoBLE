@@ -13,7 +13,8 @@ from tester import (
     CLEAR_DTCS, DEFAULT_MODULES, GATEWAY_INSTALLATION, READ_DTCS, Tester,
     ascii_id, block_fields, decode_field, dtc_records, dtc_status_details,
     gateway_coding, hardware_part_number, installation_modules, module_choices,
-    positive_data, reply_data, security_key, vag_dtc_code, vag_p_code, vw_identity_details, vw_software_id,
+    positive_data, reply_data, security_addend_for, security_key, vag_dtc_code, vag_p_code,
+    vw_identity_details, vw_software_id,
 )
 
 
@@ -201,6 +202,12 @@ class ReplyTests(unittest.TestCase):
                          "00 00 37 25")
         self.assertEqual(security_key(bytes.fromhex("12 34 56 78"), 20113).hex(" ").upper(),
                          "12 34 A5 09")
+        # Table 2 (05/06): addend 0xD18E = 53646; table 1 (03/04): 0x3625 = 13861.
+        self.assertEqual(security_addend_for(5), 53646)
+        self.assertEqual(security_addend_for(3), 13861)
+        self.assertEqual(security_addend_for(1), 13861)
+        self.assertEqual(security_key(bytes.fromhex("12 34 56 78"), security_addend_for(5))
+                         .hex(" ").upper(), "12 35 28 06")
         with self.assertRaisesRegex(ValueError, "seed length"):
             security_key(b"")
         with self.assertRaisesRegex(ValueError, "seed length"):
@@ -635,6 +642,40 @@ class DemoGUI(unittest.TestCase):
             tester.send_key()
             tester.finish_read("OK", "67 04")
             self.assertIn("Security access granted for level 04", tester.security_status.get())
+
+    def test_single_unlock_button_sends_seed_then_key_for_05_06(self):
+        try:
+            root = tk.Tk()
+        except tk.TclError as error:
+            self.skipTest(f"No Tk display: {error}")
+        root.withdraw()
+        tester = Tester(root, demo=True)
+        self.addCleanup(tester.exit)
+        tester.toggle_connection()
+        tester.read_events()
+        with patch.object(tester.bridge, "send") as send:
+            tester.security_level.set("05 - Table 2 (state 0x14)")
+            tester.security_level_changed()
+            self.assertEqual(tester.security_addend.get(), "53646")
+            self.assertEqual(tester.unlock_button.cget("text"), "Unlock (27 05/06)")
+            tester.unlock()
+            send.assert_called_once_with(7, 0x27, 5)
+            tester.bridge.events.put("OK 67 05 12 34 56 78")
+            tester.read_events()
+            # Key sent automatically, before any second button press.
+            send.assert_called_with(7, 0x27, 6, 0x12, 0x35, 0x28, 0x06)
+            self.assertEqual(tester.security_key.get(), "12 35 28 06")
+            tester.bridge.events.put("OK 67 06")
+            tester.read_events()
+            self.assertIn("Security access granted for level 06", tester.security_status.get())
+            # All-zero seed: already unlocked, no key sent.
+            tester.reset_security()
+            tester.unlock()
+            send.reset_mock()
+            tester.bridge.events.put("OK 67 05 00 00 00 00")
+            tester.read_events()
+            send.assert_not_called()
+            self.assertIn("already unlocked", tester.security_status.get())
 
     def test_security_addend_is_editable_and_loaded_from_lbl(self):
         try:

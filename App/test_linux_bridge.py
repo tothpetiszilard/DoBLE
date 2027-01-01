@@ -105,7 +105,7 @@ class LinuxBridgeTests(unittest.TestCase):
             ("00:00:00:00:00:00", 0, 0, LE_PUBLIC_ADDRESS_TYPE)
         )
 
-    def test_request_whitelist_and_clear(self):
+    def test_parse_request_accepts_any_kwp_request(self):
         self.assertEqual(parse_request("07 1A 9B"), (7, b"\x1a\x9b"))
         self.assertEqual(parse_request("07 21 01"), (7, b"\x21\x01"))
         self.assertEqual(parse_request("1F 1A 9A"), (31, b"\x1a\x9a"))
@@ -115,11 +115,24 @@ class LinuxBridgeTests(unittest.TestCase):
         self.assertEqual(parse_request("07 27 01"), (7, b"\x27\x01"))
         self.assertEqual(parse_request("07 27 04 12 34 56 78"),
                          (7, b"\x27\x04\x12\x34\x56\x78"))
-        for line in ("07 14 FF 01", "07 14 FF 00 00",
-                     "07 1A 9A", "07 1A 9F", "07 00 01",
-                     "07 -1 01", "07 100 01",
-                     "07 27 03 00", "07 27 05 12 34 56 78",
-                     "07 27 04 12 34 56", "07 27"):
+        # No KWP whitelist: any SID / length (including 05/06 and non-1F 1A 9A/9F) passes.
+        for line, expected in (
+            ("07 14 FF 01", (7, b"\x14\xff\x01")),
+            ("07 14 FF 00 00", (7, b"\x14\xff\x00\x00")),
+            ("07 1A 9A", (7, b"\x1a\x9a")),
+            ("07 1A 9F", (7, b"\x1a\x9f")),
+            ("07 00 01", (7, b"\x00\x01")),
+            ("07 27 05", (7, b"\x27\x05")),
+            ("07 27 06 12 34 56 78", (7, b"\x27\x06\x12\x34\x56\x78")),
+            ("07 27 03 00", (7, b"\x27\x03\x00")),
+            ("07 27 05 12 34 56 78", (7, b"\x27\x05\x12\x34\x56\x78")),
+            ("07 27 04 12 34 56", (7, b"\x27\x04\x12\x34\x56")),
+            ("07 10 89", (7, b"\x10\x89")),
+            ("07 3E", (7, b"\x3e")),
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(parse_request(line), expected)
+        for line in ("07", "07 -1 01", "07 100 01", "07 ZZ 01", ""):
             with self.subTest(line=line), self.assertRaises(ValueError):
                 parse_request(line)
 

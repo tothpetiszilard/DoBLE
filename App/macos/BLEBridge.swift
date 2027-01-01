@@ -57,21 +57,12 @@ private final class BLEBridge: NSObject, CBCentralManagerDelegate, CBPeripheralD
         }
         let fields = line.split(separator: " ").map { UInt8($0, radix: 16) }
         let bytes = fields.compactMap { $0 }
-        guard bytes.count == fields.count, (3...7).contains(bytes.count) else {
-            fail("Expected an ECU address followed by a supported diagnostic request.")
+        guard bytes.count == fields.count, (2...255).contains(bytes.count) else {
+            fail("Expected an ECU address followed by a diagnostic request.")
         }
         let ecu = bytes[0]
         let request = Array(bytes.dropFirst())
         let service = request[0]
-        let securityAccess = request.first == 0x27 && (
-            request == [0x27, 0x01] || request == [0x27, 0x03] ||
-            (request.count == 6 && (request[1] == 0x02 || request[1] == 0x04)))
-        guard (service == 0x21 && request.count == 2) ||
-              request == [0x1A, 0x9B] || request == [0x1A, 0x91] ||
-              (ecu == 0x1F && (request == [0x1A, 0x9A] || request == [0x1A, 0x9F])) ||
-              request == [0x18, 0x02, 0xFF, 0x00] || request == [0x14, 0xFF, 0x00] || securityAccess else {
-            fail("Unsupported diagnostic request. DTC clearing is limited to the 14 FF 00 service.")
-        }
         guard ready, pending == nil, output.isEmpty, let channel else {
             fail("The BLE link is not ready for a new request.")
         }

@@ -118,12 +118,14 @@ Engine `01` has not been tested live. The service bytes are for VW KWP2000 over
 TP2.0, not the K-line protocol used by [KLineKWP1281Lib](https://github.com/domnulvlad/KLineKWP1281Lib/).
 Coding writes and flash/ROM/EEPROM access are not implemented.
 
-On the **Security access** tab, **Request seed (27 03)** sends the KWP2000
-SecurityAccess request and **Send key (27 04)** sends the login key: the tester
-adds the login constant to the 32-bit big-endian seed and sends the result as
-four bytes. An all-zero seed means the level is already unlocked. Supported
-levels are adaptation/readout (`03`) and programming (`01`). The login addend
-defaults to `13861` (`0x3625`) but can be edited in the **Addend** field. When
+On the **Security access** tab, a single **Unlock** button sends the KWP2000
+SecurityAccess seed request and, immediately on its reply, sends the login key
+(seed + pre-filled **Addend**, as four big-endian bytes) — no second press, so
+the seed cannot time out. An all-zero seed means the level is already unlocked
+and no key is sent. Supported levels are adaptation/readout (`03`/`04`, addend
+`13861` / `0x3625`), table 2 (`05`/`06`, state `0x14`, addend `53646` / `0xD18E`,
+per `docs/seedandkey.md`) and programming (`01`/`02`). The addend defaults per
+level but can be edited in the **Addend** field. When
 the loaded LBL file lists security records (`Sxx,<constant> = <description>`),
 the tester displays them next to the field; the manual input remains available
 in parallel.
@@ -204,10 +206,9 @@ The platform helpers own the BLE handshake, L2CAP framing, and timeouts. Their
 line-oriented standard I/O interface reports `DEVICES <JSON list>` when multiple
 testers are found and accepts `SELECT <zero-based index>`, then reports
 `READY <device name>` and accepts an ECU
-address followed by the request bytes in space-separated hex. It supports
-identification (`1A 9B`, `1A 91`, plus `1A 9A` and `1A 9F` on `1F`), local-identifier reads (`21 xx`), DTC
-reading (`18 02 FF 00`), security access (`27 01`/`27 03` and `27 02`/`27 04` with a
-4-byte key), and confirmed clearing (`14 FF 00`, reply `54 FF 00`).
+address followed by the request bytes in space-separated hex. There is no KWP
+whitelist: any SID and request length (ECU address plus 1–254 request bytes)
+is forwarded, including security access `27 05`/`27 06` with a 4-byte key.
 Replies are `OK <hex KWP reply>`, `IDS <JSON array of hex KWP replies>`
 (parent first, then submodules), or `STATUS <decimal DoBLE status>`; a
 transport or protocol error emits `ERR <message>` and exits.

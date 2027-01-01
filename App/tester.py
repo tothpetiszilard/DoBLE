@@ -23,8 +23,13 @@ HARDWARE_ID = (0x1A, 0x91)
 READ_DTCS = (0x18, 0x02, 0xFF, 0x00)
 CLEAR_DTCS = (0x14, 0xFF, 0x00)
 SECURITY_ACCESS = 0x27
-SECURITY_LEVELS = (("03 - Adaptation / readout", 3), ("01 - Programming", 1))
-SECURITY_KEY_ADDEND = 13861
+SECURITY_LEVELS = (
+    ("03 - Adaptation / readout", 3),
+    ("05 - Table 2 (state 0x14)", 5),
+    ("01 - Programming", 1),
+)
+SECURITY_KEY_ADDEND = 13861  # 0x3625, table 1 (03/04)
+SECURITY_KEY_ADDEND_TABLE2 = 53646  # 0xD18E, table 2 (05/06)
 CSV_HEADER = ["timestamp_utc", "ecu_hex", "did", "field_1", "field_2", "field_3", "field_4", "payload_hex"]
 APP_DIR = Path(__file__).resolve().parent
 LABEL_DIRS = (APP_DIR.parent, APP_DIR.parent / "LBL", APP_DIR / "profiles")
@@ -84,6 +89,10 @@ def reply_data(payload, service, parameter):
     if len(data) < 2 or data[0] != parameter:
         raise ValueError("Unexpected ECU reply")
     return data[1:]
+
+
+def security_addend_for(level):
+    return SECURITY_KEY_ADDEND_TABLE2 if level == 5 else SECURITY_KEY_ADDEND
 
 
 def security_key(seed, addend=SECURITY_KEY_ADDEND):
@@ -482,9 +491,9 @@ class DemoBridge:
             response = "5A9F11010100110303000517070601191F1A05FF"
         elif request[0] == SECURITY_ACCESS:
             if request[1] % 2:
-                response = "67 03 12 34 56 78"
+                response = f"67 {request[1]:02X} 12 34 56 78"
             else:
-                response = "67 04"
+                response = f"67 {request[1]:02X}"
         else:
             service, parameter = request
             if request == IDENTIFICATION:
@@ -587,10 +596,9 @@ class Tester:
             values=[name for name, _ in SECURITY_LEVELS],
         )
         self.security_box.pack(side="left", padx=(6, 0))
-        self.seed_button = ttk.Button(security_bar, text="Request seed (27 03)", command=self.request_seed)
-        self.seed_button.pack(side="left", padx=8)
-        self.key_button = ttk.Button(security_bar, text="Send key (27 04)", command=self.send_key)
-        self.key_button.pack(side="left")
+        self.security_box.bind("<<ComboboxSelected>>", self.security_level_changed)
+        self.unlock_button = ttk.Button(security_bar, text="Unlock (27 03/04)", command=self.unlock)
+        self.unlock_button.pack(side="left", padx=8)
         security_grid = ttk.Frame(security, padding=(0, 10, 0, 0))
         security_grid.pack(fill="x")
         for row, (title, variable) in enumerate((
@@ -604,17 +612,20 @@ class Tester:
         addend_entry = ttk.Entry(security_grid, textvariable=self.security_addend, width=40)
         addend_entry.grid(row=2, column=1, sticky="w")
         addend_entry.bind("<Return>", lambda _event: self.apply_security_addend())
+        self.update_security_buttons()
         self.security_constants = tk.StringVar()
         ttk.Label(security, textvariable=self.security_constants, wraplength=680, justify="left").pack(
             anchor="w", pady=(10, 0))
         security_grid.columnconfigure(1, weight=1)
+        self.security_auto_key = False
         self.security_status = tk.StringVar(value="Security access not requested.")
         ttk.Label(security, textvariable=self.security_status, wraplength=680).pack(
             anchor="w", pady=(10, 0))
         ttk.Label(security, wraplength=680, justify="left", text=(
-            "VW KWP2000 SecurityAccess (0x27). The tester requests the seed, adds the login "
-            "constant to the 32-bit big-endian seed and sends the key back. An all-zero seed "
-            "means the level is already unlocked."
+            "VW KWP2000 SecurityAccess (0x27). Unlock requests the seed and immediately "
+            "sends seed + the pre-filled addend as the key, so the seed cannot time out "
+            "waiting for a second button press. An all-zero seed means the level is "
+            "already unlocked and no key is sent."
         )).pack(anchor="w", pady=(10, 0))
 
         self.submodule_status = tk.StringVar(value="Submodules not read.")
@@ -984,7 +995,7 @@ class Tester:
         self.ecu_box.configure(state="normal" if idle else "disabled")
         self.label_button.configure(state="normal" if idle else "disabled")
         for button in (self.id_button, self.hw_button, self.dtc_button,
-                       self.seed_button, self.key_button):
+                       self.unlock_button):
             button.configure(state="normal" if self.ready and idle else "disabled")
         self.clear_button.configure(state="normal" if self.ready and idle else "disabled")
         self.poll_button.configure(text="Stop live polling" if self.polling else "Start live polling",
@@ -1122,6 +1133,21 @@ class Tester:
                 return level
         return SECURITY_LEVELS[0][1]
 
+    def update_security_buttons(self):
+        level = self.security_level_value()
+        self.unlock_button.configure(text=f"Unlock (27 {level:02X}/{level + 1:02X})")
+
+    def security_level_changed(self, _event=None):
+        level = self.security_level_value()
+        self.security_addend.set(str(security_addend_for(level)))
+        self.security_seed.set("")
+        self.security_key.set("")
+        self.update_security_buttons()
+        self.security_status.set(
+            f"Security level {level:02X} selected. Addend defaults to "
+            f"{security_addend_for(level)}. Press Unlock to request the seed and send the key."
+        )
+
     def security_addend_value(self):
         text = self.security_addend.get().strip()
         if not text.isascii() or not text.isdecimal():
@@ -1136,7 +1162,10 @@ class Tester:
             return
         self.security_seed.set("")
         self.security_key.set("")
-        self.security_status.set(f"Login addend set to {addend}. Request a seed (27 03) to continue.")
+        self.security_status.set(
+            f"Login addend set to {addend}. Request a seed "
+            f"(27 {self.security_level_value():02X}) to continue."
+        )
 
     def show_security_constants(self):
         entries = []
@@ -1154,6 +1183,12 @@ class Tester:
         else:
             self.security_constants.set("LBL login constants: " + "; ".join(rendered))
 
+    def unlock(self):
+        # Single press: seed request, then send_key() immediately on reply.
+        # Set the flag after request_seed(): send() may reset_identity() first.
+        self.request_seed()
+        self.security_auto_key = bool(self.pending) and self.pending[0] == SECURITY_ACCESS
+
     def request_seed(self):
         level = self.security_level_value()
         self.security_seed.set("")
@@ -1166,7 +1201,7 @@ class Tester:
         level = self.security_level_value()
         seed_text = self.security_seed.get().strip().replace(" ", "")
         if not seed_text:
-            self.security_status.set("Request a seed first (27 03).")
+            self.security_status.set(f"Request a seed first (27 {level:02X}).")
             return
         try:
             seed = bytes.fromhex(seed_text)
@@ -1356,6 +1391,7 @@ class Tester:
                 data = reply_data(payload, service, parameter)
                 self.security_seed.set(data.hex(" ").upper())
                 if not data or not any(data):
+                    self.security_auto_key = False
                     self.security_key.set("00 00 00 00")
                     self.security_status.set(f"Level {parameter:02X} already unlocked (all-zero seed).")
                     self.status.set(f"Security level {parameter:02X} already unlocked.")
@@ -1363,12 +1399,16 @@ class Tester:
                     try:
                         addend = self.security_addend_value()
                     except ValueError:
-                        addend = SECURITY_KEY_ADDEND
+                        addend = security_addend_for(parameter)
                     self.security_status.set(
                         f"Seed received for level {parameter:02X}: {data.hex(' ').upper()}. "
-                        f"Key = seed + {addend}. Press Send key (27 04).")
+                        f"Key = seed + {addend}.")
                     self.status.set(f"Security seed received for level {parameter:02X}.")
+                    if self.security_auto_key:
+                        self.security_auto_key = False
+                        self.send_key()
             elif service == SECURITY_ACCESS:
+                self.security_auto_key = False
                 data = positive_data(payload, service)
                 if len(data) > 2 or (data and data[0] != parameter):
                     raise ValueError("Unexpected ECU reply")
@@ -1472,6 +1512,7 @@ class Tester:
             elif request == READ_DTCS:
                 self.clear_dtc_results(f"DTC read failed: {error}")
             elif service == SECURITY_ACCESS:
+                self.security_auto_key = False
                 self.security_status.set(f"Security access failed: {error}")
             elif service == 0x21:
                 self.payloads.pop(str(parameter), None)
@@ -1496,6 +1537,7 @@ class Tester:
         self.dtc_status.set(message)
 
     def reset_security(self):
+        self.security_auto_key = False
         self.security_seed.set("")
         self.security_key.set("")
         self.security_status.set("Security access not requested.")
